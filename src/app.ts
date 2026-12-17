@@ -1,17 +1,28 @@
 import cors from 'cors';
 import express from 'express';
 import type { Express } from 'express';
+import { toNodeHandler } from 'better-auth/node';
 import type { Logger } from 'pino';
+import type { Auth } from './auth/better-auth.js';
+import type { TokenVerifier } from './auth/token-verifier.js';
 import { createErrorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createRequestLogger } from './middleware/request-logger.js';
+import { UserProfileModel } from './models/user-profile.js';
+import { createApiRouter } from './routes/api.js';
 import { healthRouter } from './routes/health.js';
+
+export interface AuthIntegration {
+  auth: Auth;
+  verifyToken: TokenVerifier;
+}
 
 export interface AppOptions {
   frontendOrigin: string;
   logger: Logger;
+  authIntegration?: AuthIntegration;
 }
 
-export function createApp({ frontendOrigin, logger }: AppOptions): Express {
+export function createApp({ frontendOrigin, logger, authIntegration }: AppOptions): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -25,15 +36,33 @@ export function createApp({ frontendOrigin, logger }: AppOptions): Express {
         // Browsers only receive CORS headers for the configured frontend origin.
         callback(null, requestOrigin === undefined || requestOrigin === frontendOrigin);
       },
+      credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
       maxAge: 600,
     }),
   );
 
+  // Better Auth needs the raw request stream, so mount it before express.json().
+  if (authIntegration) {
+    app.all('/api/auth/*splat', toNodeHandler(authIntegration.auth));
+  }
+
   app.use(express.json({ limit: '1mb' }));
 
   app.use(healthRouter);
+
+  if (authIntegration) {
+    app.use(
+      '/api',
+      createApiRouter({
+        auth: authIntegration.auth,
+        authDependencies: {
+          verifyToken: authIntegration.verifyToken,
+          findUserProfile: async (authUserId) => UserProfileModel.findOne({ authUserId }),
+        },
+      }),
+    );
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

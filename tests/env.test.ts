@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { EnvValidationError, loadEnv } from '../src/config/env.js';
 
 const validEnv = {
-  FRONTEND_ORIGIN: 'http://localhost:5173',
+  FRONTEND_ORIGIN: 'http://localhost:3000',
   MONGODB_URI: 'mongodb://localhost:27017/ecotrash',
+  BETTER_AUTH_SECRET: 'test-secret-value-that-is-at-least-32-chars',
+  BETTER_AUTH_URL: 'http://localhost:5000',
+  JWT_ISSUER: 'http://localhost:5000',
+  JWT_AUDIENCE: 'ecotrash-api',
 } satisfies NodeJS.ProcessEnv;
 
 describe('loadEnv', () => {
@@ -11,14 +15,15 @@ describe('loadEnv', () => {
     const env = loadEnv({ ...validEnv });
 
     expect(env.NODE_ENV).toBe('development');
-    expect(env.PORT).toBe(3000);
+    expect(env.PORT).toBe(5000);
     expect(env.LOG_LEVEL).toBe('info');
+    expect(env.JWT_EXPIRES_IN).toBe('15m');
   });
 
   it('normalizes the frontend origin to its origin form', () => {
-    const env = loadEnv({ ...validEnv, FRONTEND_ORIGIN: 'http://localhost:5173/' });
+    const env = loadEnv({ ...validEnv, FRONTEND_ORIGIN: 'http://localhost:3000/' });
 
-    expect(env.FRONTEND_ORIGIN).toBe('http://localhost:5173');
+    expect(env.FRONTEND_ORIGIN).toBe('http://localhost:3000');
   });
 
   it('coerces the port to a number', () => {

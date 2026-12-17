@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import type { Db, MongoClient } from 'mongodb';
 import type { Logger } from 'pino';
 
 const PING_TIMEOUT_MS = 1_000;
@@ -26,6 +27,19 @@ export function getDatabaseStatus(): DatabaseStatus {
 
 export function isDatabaseConnected(): boolean {
   return mongoose.connection.readyState === 1;
+}
+
+/** The native MongoDB Db, shared with Better Auth's MongoDB adapter. */
+export function getDatabase(): Db {
+  const db = mongoose.connection.db;
+  if (!db) {
+    throw new Error('MongoDB is not connected');
+  }
+  return db;
+}
+
+export function getMongoClient(): MongoClient {
+  return mongoose.connection.getClient();
 }
 
 /**

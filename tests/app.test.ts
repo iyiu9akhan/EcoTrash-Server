@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createLogger } from '../src/utils/logger.js';
 
-const FRONTEND_ORIGIN = 'http://localhost:5173';
+const FRONTEND_ORIGIN = 'http://localhost:3000';
 
 const app = createApp({
   frontendOrigin: FRONTEND_ORIGIN,

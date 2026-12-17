@@ -3,8 +3,10 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { Logger } from 'pino';
 import { createApp } from './app.js';
+import { createAuth } from './auth/better-auth.js';
+import { createJwtVerifierFromEnv } from './auth/token-verifier.js';
 import { EnvValidationError, loadEnv } from './config/env.js';
-import { connectToDatabase, disconnectFromDatabase } from './db/mongoose.js';
+import { connectToDatabase, disconnectFromDatabase, getDatabase } from './db/mongoose.js';
 import { createLogger } from './utils/logger.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -59,7 +61,15 @@ async function main(): Promise<void> {
 
   await connectToDatabase(env.MONGODB_URI, logger);
 
-  const app = createApp({ frontendOrigin: env.FRONTEND_ORIGIN, logger });
+  const auth = createAuth({ db: getDatabase(), env });
+  const app = createApp({
+    frontendOrigin: env.FRONTEND_ORIGIN,
+    logger,
+    authIntegration: {
+      auth,
+      verifyToken: createJwtVerifierFromEnv(env),
+    },
+  });
   const server = createServer(app);
 
   server.on('error', (error) => {
