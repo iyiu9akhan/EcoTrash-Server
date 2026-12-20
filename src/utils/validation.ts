@@ -1,0 +1,53 @@
+import { Types } from 'mongoose';
+import { z } from 'zod';
+
+/** A MongoDB ObjectId supplied as a 24-character hex string. */
+export const objectIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-f\d]{24}$/i, 'must be a 24-character ObjectId');
+
+export const paginationSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+export interface Pagination {
+  page: number;
+  limit: number;
+  skip: number;
+}
+
+export function parsePagination(query: unknown): Pagination {
+  const { page, limit } = paginationSchema.parse(query ?? {});
+  return { page, limit, skip: (page - 1) * limit };
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
+export function paginationMeta(pagination: Pagination, total: number): PaginationMeta {
+  return {
+    page: pagination.page,
+    limit: pagination.limit,
+    total,
+    pages: total === 0 ? 0 : Math.ceil(total / pagination.limit),
+  };
+}
+
+export function toObjectId(value: string): Types.ObjectId {
+  return new Types.ObjectId(value);
+}
+
+/** Query-string booleans accept true/false and 1/0. */
+export const booleanQuerySchema = z
+  .enum(['true', 'false', '1', '0'])
+  .transform((value) => value === 'true' || value === '1');
+
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

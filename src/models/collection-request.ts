@@ -22,6 +22,7 @@ export interface CollectionRequestItem {
   actualWeightKg?: number;
   description?: string;
   wasteImage?: string;
+  wasteImagePublicId?: string;
   recyclableWeightKg?: number;
   nonRecyclableWeightKg?: number;
   recyclingCenterId?: Types.ObjectId;
@@ -41,6 +42,7 @@ export interface CollectionRequest {
   scheduledAt?: Date;
   collectedAt?: Date;
   proofImage?: string;
+  proofImagePublicId?: string;
   collectionNotes?: string;
   recyclingCenterId?: Types.ObjectId;
   createdAt: Date;
@@ -63,6 +65,7 @@ const collectionRequestItemSchema = new Schema<CollectionRequestItem>(
     actualWeightKg: { type: Number, min: 0 },
     description: { type: String, trim: true, maxlength: 500, immutable: true },
     wasteImage: { type: String, trim: true, maxlength: 2048, immutable: true },
+    wasteImagePublicId: { type: String, trim: true, maxlength: 512, immutable: true },
     recyclableWeightKg: { type: Number, min: 0 },
     nonRecyclableWeightKg: { type: Number, min: 0 },
     recyclingCenterId: { type: Schema.Types.ObjectId, ref: 'RecyclingCenter' },
@@ -123,6 +126,7 @@ const collectionRequestSchema = new Schema<CollectionRequest>(
     scheduledAt: Date,
     collectedAt: Date,
     proofImage: { type: String, trim: true, maxlength: 2048 },
+    proofImagePublicId: { type: String, trim: true, maxlength: 512 },
     collectionNotes: { type: String, trim: true, maxlength: 2000 },
     recyclingCenterId: { type: Schema.Types.ObjectId, ref: 'RecyclingCenter' },
   },

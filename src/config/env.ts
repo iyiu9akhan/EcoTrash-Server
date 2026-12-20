@@ -56,6 +56,21 @@ export const envSchema = z
     JWT_EXPIRES_IN: z.string().trim().min(1).default('15m'),
     JWT_KEY_ROTATION_INTERVAL_SECONDS: z.coerce.number().int().positive().default(2_592_000),
     JWT_KEY_GRACE_PERIOD_SECONDS: z.coerce.number().int().positive().default(86_400),
+
+    // Cloudinary signed uploads. All three credentials are optional so the
+    // server can run without image uploads (for example in tests), but they
+    // must be configured together.
+    CLOUDINARY_CLOUD_NAME: z.string().trim().min(1).max(120).optional(),
+    CLOUDINARY_API_KEY: z.string().trim().min(1).max(120).optional(),
+    CLOUDINARY_API_SECRET: z.string().trim().min(1).max(200).optional(),
+    CLOUDINARY_FOLDER_ROOT: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .regex(/^[a-z0-9][a-z0-9_/-]*$/i, 'must be a Cloudinary folder path')
+      .default('ecotrash'),
+    CLOUDINARY_UPLOAD_TTL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
   })
   .superRefine((value, ctx) => {
     const hasClientId = value.GOOGLE_CLIENT_ID !== undefined;
@@ -67,6 +82,29 @@ export const envSchema = z
         path: [hasClientId ? 'GOOGLE_CLIENT_SECRET' : 'GOOGLE_CLIENT_ID'],
         message: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set together',
       });
+    }
+
+    const cloudinaryValues = [
+      value.CLOUDINARY_CLOUD_NAME,
+      value.CLOUDINARY_API_KEY,
+      value.CLOUDINARY_API_SECRET,
+    ];
+    const configured = cloudinaryValues.filter((entry) => entry !== undefined).length;
+
+    if (configured !== 0 && configured !== cloudinaryValues.length) {
+      for (const [index, field] of [
+        'CLOUDINARY_CLOUD_NAME',
+        'CLOUDINARY_API_KEY',
+        'CLOUDINARY_API_SECRET',
+      ].entries()) {
+        if (cloudinaryValues[index] === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: 'CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET must be set together',
+          });
+        }
+      }
     }
   });
 

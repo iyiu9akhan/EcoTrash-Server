@@ -53,4 +53,27 @@ describe('loadEnv', () => {
   it('rejects a port outside the valid range', () => {
     expect(() => loadEnv({ ...validEnv, PORT: '70000' })).toThrowError(/PORT/);
   });
+
+  it('defaults the Cloudinary folder root and upload TTL', () => {
+    const env = loadEnv({ ...validEnv });
+
+    expect(env.CLOUDINARY_FOLDER_ROOT).toBe('ecotrash');
+    expect(env.CLOUDINARY_UPLOAD_TTL_SECONDS).toBe(300);
+    expect(env.CLOUDINARY_CLOUD_NAME).toBeUndefined();
+  });
+
+  it('requires all three Cloudinary credentials together', () => {
+    expect(() =>
+      loadEnv({ ...validEnv, CLOUDINARY_CLOUD_NAME: 'demo' }),
+    ).toThrowError(/CLOUDINARY_API_KEY/);
+
+    expect(() =>
+      loadEnv({
+        ...validEnv,
+        CLOUDINARY_CLOUD_NAME: 'demo',
+        CLOUDINARY_API_KEY: 'key',
+        CLOUDINARY_API_SECRET: 'secret',
+      }),
+    ).not.toThrow();
+  });
 });

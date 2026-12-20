@@ -5,6 +5,7 @@ export interface WasteCategory {
   name: string;
   description?: string;
   image: string;
+  imagePublicId?: string;
   pricePerKg: number;
   isActive: boolean;
   createdAt: Date;
@@ -29,6 +30,7 @@ const wasteCategorySchema = new Schema<WasteCategory>(
       trim: true,
       maxlength: 2048,
     },
+    imagePublicId: { type: String, trim: true, maxlength: 512 },
     pricePerKg: {
       type: Number,
       required: true,

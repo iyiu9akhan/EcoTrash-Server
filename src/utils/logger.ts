@@ -17,11 +17,15 @@ export const REDACT_PATHS = [
   'req.body.token',
   'req.body.refreshToken',
   'req.body.secret',
+  'req.body.signature',
   '*.password',
   '*.token',
   '*.secret',
+  '*.apiSecret',
+  '*.signature',
   '*.authorization',
   'MONGODB_URI',
+  'CLOUDINARY_API_SECRET',
 ] as const;
 
 export function createLogger(level: string, destination?: DestinationStream): Logger {

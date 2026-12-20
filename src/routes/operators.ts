@@ -1,0 +1,299 @@
+import { Router } from 'express';
+import { Types } from 'mongoose';
+import { z } from 'zod';
+import type { Auth } from '../auth/better-auth.js';
+import { AppError } from '../errors/app-error.js';
+import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
+import { RecyclingCenterModel } from '../models/recycling-center.js';
+import { ServiceAreaModel } from '../models/service-area.js';
+import { UserProfileModel } from '../models/user-profile.js';
+import { toPublicUser } from '../utils/users.js';
+import {
+  booleanQuerySchema,
+  objectIdSchema,
+  paginationMeta,
+  parsePagination,
+  toObjectId,
+} from '../utils/validation.js';
+
+export interface OperatorRouterOptions {
+  auth: Auth;
+  authDependencies: AuthDependencies;
+}
+
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\+?[1-9]\d{1,14}$/, 'must be a valid international phone number');
+
+const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254)
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'must be a valid email address');
+
+const createOperatorSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    email: emailSchema,
+    password: z.string().min(8, 'password must be at least 8 characters').max(128),
+    phone: phoneSchema.optional(),
+    serviceAreaId: objectIdSchema.optional(),
+    recyclingCenterId: objectIdSchema.optional(),
+  })
+  .strict();
+
+const updateOperatorSchema = z
+  .object({
+    phone: phoneSchema.nullable().optional(),
+    serviceAreaId: objectIdSchema.nullable().optional(),
+    recyclingCenterId: objectIdSchema.nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field is required',
+  });
+
+const listQuerySchema = z.object({
+  isActive: booleanQuerySchema.optional(),
+  serviceAreaId: objectIdSchema.optional(),
+  recyclingCenterId: objectIdSchema.optional(),
+});
+
+async function assertAssignments(
+  serviceAreaId: string | null | undefined,
+  recyclingCenterId: string | null | undefined,
+): Promise<void> {
+  const areaId = serviceAreaId === undefined || serviceAreaId === null ? undefined : serviceAreaId;
+  const centerId =
+    recyclingCenterId === undefined || recyclingCenterId === null ? undefined : recyclingCenterId;
+
+  const [area, center] = await Promise.all([
+    areaId !== undefined ? ServiceAreaModel.findById(toObjectId(areaId)).lean() : null,
+    centerId !== undefined
+      ? RecyclingCenterModel.findById(toObjectId(centerId)).lean()
+      : null,
+  ]);
+
+  if (areaId !== undefined && !area) {
+    throw new AppError('Service area not found', {
+      statusCode: 400,
+      code: 'INVALID_SERVICE_AREA',
+    });
+  }
+
+  if (centerId !== undefined && !center) {
+    throw new AppError('Recycling center not found', {
+      statusCode: 400,
+      code: 'INVALID_RECYCLING_CENTER',
+    });
+  }
+
+  if (area && center && String(center.serviceAreaId) !== String(area._id)) {
+    throw new AppError('The recycling center does not belong to the selected service area', {
+      statusCode: 400,
+      code: 'AREA_CENTER_MISMATCH',
+    });
+  }
+}
+
+export function createOperatorRouter({
+  auth,
+  authDependencies,
+}: OperatorRouterOptions): Router {
+  const router = Router();
+  const authenticate = requireAuth(authDependencies);
+  const adminOnly = [authenticate, requireRole('ADMIN')] as const;
+
+  router.get('/', ...adminOnly, async (req, res) => {
+    const pagination = parsePagination(req.query);
+    const filters = listQuerySchema.parse(req.query);
+    const query: Record<string, unknown> = { role: 'OPERATOR' };
+
+    if (filters.isActive !== undefined) {
+      query['isActive'] = filters.isActive;
+    }
+    if (filters.serviceAreaId !== undefined) {
+      query['serviceAreaId'] = toObjectId(filters.serviceAreaId);
+    }
+    if (filters.recyclingCenterId !== undefined) {
+      query['recyclingCenterId'] = toObjectId(filters.recyclingCenterId);
+    }
+
+    const [operators, total] = await Promise.all([
+      UserProfileModel.find(query)
+        .sort({ isActive: -1, createdAt: -1, _id: 1 })
+        .skip(pagination.skip)
+        .limit(pagination.limit),
+      UserProfileModel.countDocuments(query),
+    ]);
+
+    res.status(200).json({
+      operators: operators.map(toPublicUser),
+      pagination: paginationMeta(pagination, total),
+    });
+  });
+
+  router.get('/:operatorId', ...adminOnly, async (req, res) => {
+    const operatorId = objectIdSchema.parse(req.params['operatorId']);
+    const operator = await UserProfileModel.findOne({
+      _id: operatorId,
+      role: 'OPERATOR',
+    });
+
+    if (!operator) {
+      throw new AppError('Operator not found', {
+        statusCode: 404,
+        code: 'OPERATOR_NOT_FOUND',
+      });
+    }
+
+    res.status(200).json({ user: toPublicUser(operator) });
+  });
+
+  // Only an ADMIN can create an OPERATOR. The public Better Auth sign-up
+  // endpoint always creates CUSTOMER profiles via the database hook.
+  router.post('/', ...adminOnly, async (req, res) => {
+    const input = createOperatorSchema.parse(req.body);
+    await assertAssignments(input.serviceAreaId, input.recyclingCenterId);
+
+    const created = await auth.api.signUpEmail({
+      body: {
+        name: input.name,
+        email: input.email,
+        password: input.password,
+      },
+    });
+
+    const assignments: Record<string, unknown> = { role: 'OPERATOR' };
+    if (input.phone !== undefined) {
+      assignments['phone'] = input.phone;
+    }
+    if (input.serviceAreaId !== undefined) {
+      assignments['serviceAreaId'] = new Types.ObjectId(input.serviceAreaId);
+    }
+    if (input.recyclingCenterId !== undefined) {
+      assignments['recyclingCenterId'] = new Types.ObjectId(input.recyclingCenterId);
+    }
+
+    const profile = await UserProfileModel.findOneAndUpdate(
+      { authUserId: created.user.id },
+      { $set: assignments },
+      { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
+    );
+
+    if (!profile) {
+      throw new AppError('Failed to create the operator profile', {
+        statusCode: 500,
+        code: 'OPERATOR_PROFILE_CREATION_FAILED',
+      });
+    }
+
+    res.status(201).json({ user: toPublicUser(profile) });
+  });
+
+  router.patch('/:operatorId', ...adminOnly, async (req, res) => {
+    const operatorId = objectIdSchema.parse(req.params['operatorId']);
+    const input = updateOperatorSchema.parse(req.body);
+
+    const operator = await UserProfileModel.findOne({
+      _id: operatorId,
+      role: 'OPERATOR',
+    });
+
+    if (!operator) {
+      throw new AppError('Operator not found', {
+        statusCode: 404,
+        code: 'OPERATOR_NOT_FOUND',
+      });
+    }
+
+    // Validate the resulting assignment pair, not just the fields supplied in
+    // this request, so a center can never end up outside its operator's area.
+    const nextServiceAreaId =
+      input.serviceAreaId !== undefined
+        ? input.serviceAreaId
+        : operator.serviceAreaId
+          ? String(operator.serviceAreaId)
+          : null;
+    const nextRecyclingCenterId =
+      input.recyclingCenterId !== undefined
+        ? input.recyclingCenterId
+        : operator.recyclingCenterId
+          ? String(operator.recyclingCenterId)
+          : null;
+
+    await assertAssignments(nextServiceAreaId, nextRecyclingCenterId);
+
+    const update: Record<string, unknown> = {};
+    const unset: Record<string, 1> = {};
+
+    if (input.phone !== undefined) {
+      if (input.phone === null) {
+        unset['phone'] = 1;
+      } else {
+        update['phone'] = input.phone;
+      }
+    }
+    if (input.serviceAreaId !== undefined) {
+      if (input.serviceAreaId === null) {
+        unset['serviceAreaId'] = 1;
+      } else {
+        update['serviceAreaId'] = toObjectId(input.serviceAreaId);
+      }
+    }
+    if (input.recyclingCenterId !== undefined) {
+      if (input.recyclingCenterId === null) {
+        unset['recyclingCenterId'] = 1;
+      } else {
+        update['recyclingCenterId'] = toObjectId(input.recyclingCenterId);
+      }
+    }
+    if (input.isActive !== undefined) {
+      update['isActive'] = input.isActive;
+    }
+
+    const updated = await UserProfileModel.findByIdAndUpdate(
+      operator._id,
+      {
+        $set: update,
+        ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+      },
+      { returnDocument: 'after', runValidators: true },
+    );
+
+    if (!updated) {
+      throw new AppError('Operator not found', {
+        statusCode: 404,
+        code: 'OPERATOR_NOT_FOUND',
+      });
+    }
+
+    res.status(200).json({ user: toPublicUser(updated) });
+  });
+
+  // Operators are deactivated, never deleted: their historical collection and
+  // payment references must stay intact. isActive is checked on every request.
+  router.delete('/:operatorId', ...adminOnly, async (req, res) => {
+    const operatorId = objectIdSchema.parse(req.params['operatorId']);
+
+    const operator = await UserProfileModel.findOneAndUpdate(
+      { _id: operatorId, role: 'OPERATOR' },
+      { $set: { isActive: false } },
+      { returnDocument: 'after' },
+    );
+
+    if (!operator) {
+      throw new AppError('Operator not found', {
+        statusCode: 404,
+        code: 'OPERATOR_NOT_FOUND',
+      });
+    }
+
+    res.status(200).json({ user: toPublicUser(operator) });
+  });
+
+  return router;
+}

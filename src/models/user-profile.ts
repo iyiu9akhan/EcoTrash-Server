@@ -14,6 +14,9 @@ export interface UserProfile {
   phone?: string;
   serviceAreaId?: Types.ObjectId;
   recyclingCenterId?: Types.ObjectId;
+  /** Validated Cloudinary delivery URL and its public id. */
+  profileImage?: string;
+  profileImagePublicId?: string;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -43,6 +46,8 @@ const userProfileSchema = new Schema<UserProfile>(
     },
     serviceAreaId: { type: Schema.Types.ObjectId, ref: 'ServiceArea' },
     recyclingCenterId: { type: Schema.Types.ObjectId, ref: 'RecyclingCenter' },
+    profileImage: { type: String, trim: true, maxlength: 2048 },
+    profileImagePublicId: { type: String, trim: true, maxlength: 512 },
     isActive: { type: Boolean, required: true, default: true },
   },
   { timestamps: true, collection: 'user_profiles' },

@@ -25,3 +25,19 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const PROCESSING_STATUSES = ['PENDING', 'PROCESSED'] as const;
 export type ProcessingStatus = (typeof PROCESSING_STATUSES)[number];
+
+/**
+ * The five image use cases. Each purpose has its own allowed roles, MIME
+ * types, size limit and Cloudinary folder scope.
+ */
+export const UPLOAD_PURPOSES = [
+  'WASTE_CATEGORY_IMAGE',
+  'CUSTOMER_PROFILE_IMAGE',
+  'OPERATOR_PROFILE_IMAGE',
+  'WASTE_ITEM_IMAGE',
+  'COLLECTION_PROOF_IMAGE',
+] as const;
+export type UploadPurpose = (typeof UPLOAD_PURPOSES)[number];
+
+export const UPLOAD_INTENT_STATUSES = ['PENDING', 'COMPLETED'] as const;
+export type UploadIntentStatus = (typeof UPLOAD_INTENT_STATUSES)[number];

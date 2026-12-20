@@ -10,6 +10,7 @@ import { createRequestLogger } from './middleware/request-logger.js';
 import { UserProfileModel } from './models/user-profile.js';
 import { createApiRouter } from './routes/api.js';
 import { healthRouter } from './routes/health.js';
+import type { UploadIntegration } from './services/cloudinary.js';
 
 export interface AuthIntegration {
   auth: Auth;
@@ -20,9 +21,15 @@ export interface AppOptions {
   frontendOrigin: string;
   logger: Logger;
   authIntegration?: AuthIntegration;
+  uploadIntegration?: UploadIntegration;
 }
 
-export function createApp({ frontendOrigin, logger, authIntegration }: AppOptions): Express {
+export function createApp({
+  frontendOrigin,
+  logger,
+  authIntegration,
+  uploadIntegration,
+}: AppOptions): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -60,6 +67,7 @@ export function createApp({ frontendOrigin, logger, authIntegration }: AppOption
           verifyToken: authIntegration.verifyToken,
           findUserProfile: async (authUserId) => UserProfileModel.findOne({ authUserId }),
         },
+        ...(uploadIntegration ? { uploadIntegration } : {}),
       }),
     );
   }

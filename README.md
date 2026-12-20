@@ -32,6 +32,16 @@ Create a local `.env` from `.env.example` and fill in the values:
 | `JWT_EXPIRES_IN`  | no       | `15m`         | Access-token lifetime                              |
 | `JWT_KEY_ROTATION_INTERVAL_SECONDS` | no | 30 days | JWKS signing-key rotation interval              |
 | `JWT_KEY_GRACE_PERIOD_SECONDS` | no | 1 day       | How long rotated keys stay published             |
+| `CLOUDINARY_CLOUD_NAME` | for uploads | -        | Cloudinary cloud name                              |
+| `CLOUDINARY_API_KEY` | for uploads | -           | Cloudinary API key (server only)                    |
+| `CLOUDINARY_API_SECRET` | for uploads | -        | Cloudinary API secret (server only)                 |
+| `CLOUDINARY_FOLDER_ROOT` | no | `ecotrash` | Root folder for every signed upload             |
+| `CLOUDINARY_UPLOAD_TTL_SECONDS` | no | `300` | How long an upload authorization stays valid    |
+
+The three Cloudinary credentials are optional as a group: the server starts
+without them (uploads return `503 UPLOAD_NOT_CONFIGURED`), but setting only one
+or two is a configuration error. The API secret never reaches the browser;
+only the public API key and a short-lived signature do.
 
 Environment variables are validated with Zod at startup. If a required variable
 is missing or malformed, the process prints every issue and exits with code 1.
@@ -51,15 +61,82 @@ is missing or malformed, the process prints every issue and exits with code 1.
 
 ## Endpoints
 
-| Method | Path                    | Description                                              |
-| ------ | ----------------------- | -------------------------------------------------------- |
-| GET    | `/health`               | Liveness: process is up                                  |
-| GET    | `/ready`                | Readiness: MongoDB is connected and responds to a ping   |
-| ALL    | `/api/auth/*`           | Better Auth (sign-up, sign-in, Google callback, token, JWKS) |
-| GET    | `/api/me`               | Current profile; requires `Authorization: Bearer <JWT>`  |
-| POST   | `/api/admin/operators`  | Create an OPERATOR; requires an ADMIN Bearer token        |
+All API routes are under `/api`. Reads of catalogue data are public; writes
+require a Bearer JWT and the role listed below.
+
+| Method | Path | Access | Description |
+| ------ | ---- | ------ | ----------- |
+| GET | `/health` | public | Liveness: process is up |
+| GET | `/ready` | public | Readiness: MongoDB is connected and responds to a ping |
+| ALL | `/api/auth/*` | public | Better Auth (sign-up, sign-in, Google callback, token, JWKS) |
+| GET | `/api/me`, `/api/profile` | signed in | Current profile |
+| PATCH | `/api/me`, `/api/profile` | signed in | Update phone and/or validated profile image |
+| GET | `/api/categories` | public | Paginated categories (`isActive`, `q`, `page`, `limit`) |
+| GET | `/api/categories/active` | public | Active categories only |
+| GET | `/api/categories/:id` | public | One category |
+| POST | `/api/categories` | ADMIN | Create a category (validated image required) |
+| PATCH | `/api/categories/:id` | ADMIN | Update a category |
+| DELETE | `/api/categories/:id` | ADMIN | Delete an unreferenced category |
+| GET | `/api/service-areas` | public | Paginated service areas (`isActive`, `q`) |
+| GET | `/api/service-areas/active` | public | Active, selectable areas |
+| GET | `/api/service-areas/:id` | public | One service area |
+| POST/PATCH/DELETE | `/api/service-areas[/:id]` | ADMIN | Service area administration |
+| GET | `/api/recycling-centers` | public | Paginated centers (`serviceAreaId`, `categoryId`, `isActive`, `q`) |
+| GET | `/api/recycling-centers/active` | public | Active centers |
+| GET | `/api/recycling-centers/:id` | public | One center |
+| POST/PATCH/DELETE | `/api/recycling-centers[/:id]` | ADMIN | Recycling center administration |
+| GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments) |
+| GET | `/api/admin/operators/:id` | ADMIN | One operator |
+| POST | `/api/admin/operators` | ADMIN | Create an OPERATOR auth user + profile |
+| PATCH | `/api/admin/operators/:id` | ADMIN | Update phone/assignments/active state |
+| DELETE | `/api/admin/operators/:id` | ADMIN | Deactivate an operator |
+| POST | `/api/uploads/signature` | role per use case | Authorize and sign one Cloudinary upload |
+| POST | `/api/uploads/complete` | owner of the intent | Validate the stored asset and attach it |
+
+Convenience aliases are mounted for the same routers: `/api/areas` for service
+areas, `/api/centers` for recycling centers, `/api/waste-categories` for
+categories, and the same resources under `/api/admin/*`. `/api/operators` is an
+alias of `/api/admin/operators`.
 
 Readiness returns `503` with a JSON body when the database is unavailable.
+Deleting a service area, recycling center or category that is still referenced
+returns `409`; deactivate it with `PATCH { "isActive": false }` instead.
+
+## Signed Cloudinary uploads
+
+The browser never receives the Cloudinary API secret. Every image follows the
+same server-authorized flow:
+
+1. `POST /api/uploads/signature` with
+   `{ purpose, mimeType, sizeBytes, targetId?, itemIndex? }`.
+   The server authenticates the user, authorizes the use case, validates the
+   declared MIME type and size, and generates the folder and public id itself:
+   `ecotrash/<use-case>/<owner-profile-id>/<random-uuid>`. It returns a
+   short-lived signature plus the exact upload parameters.
+2. The client uploads the file directly to Cloudinary with that signature.
+3. `POST /api/uploads/complete` with `{ publicId }` (or `{ assetId }`).
+   The server looks up the intent by public id **and owner**, fetches the
+   asset metadata from Cloudinary's Admin API, and verifies the public id,
+   resource type, format, byte size and delivery URL. Only then is the intent
+   claimed atomically and the canonical `secure_url`/`public_id` persisted.
+
+Use cases and their roles:
+
+| Purpose | Roles | Size limit |
+| ------- | ----- | ---------- |
+| `WASTE_CATEGORY_IMAGE` | ADMIN | 5 MB |
+| `CUSTOMER_PROFILE_IMAGE` | CUSTOMER | 2 MB |
+| `OPERATOR_PROFILE_IMAGE` | OPERATOR, ADMIN | 2 MB |
+| `WASTE_ITEM_IMAGE` | CUSTOMER, OPERATOR, ADMIN | 5 MB |
+| `COLLECTION_PROOF_IMAGE` | OPERATOR, ADMIN | 10 MB |
+
+Allowed formats are JPEG, PNG and WebP. Waste-item uploads may target a
+collection request item owned by the customer or assigned to the operator;
+proof images require the assigned operator (or an ADMIN). A signature can be
+completed once, expires after `CLOUDINARY_UPLOAD_TTL_SECONDS`, and can never
+name a folder or public id chosen by the client. Resource endpoints accept an
+image only as a validated upload public id (or an exact URL previously stored
+by such an upload), never as an arbitrary remote URL.
 
 ## Authentication and authorization
 
@@ -102,6 +179,7 @@ Mongoose models and their TypeScript types live in `src/models/`:
 | `CollectionRequest` | Request lifecycle, payment status and immutable item snapshots       |
 | `Payment`           | Payment amount, currency, status, provider references                |
 | `Notification`      | Per-user messages with read state and related entity references      |
+| `UploadIntent`      | Owner-scoped Cloudinary signature, expected public id and validated asset metadata |
 
 `CollectionRequest.items` embeds immutable snapshots (`categoryId`, `categoryName`,
 `unitPriceAtRequest`, `estimatedWeightKg`, `description`, `wasteImage`) so later
@@ -173,9 +251,19 @@ src/
     error-handler.ts       Centralized error handling and 404 handler
     request-logger.ts      HTTP request logging (pino-http)
   models/                  Mongoose models and TypeScript domain types
+    upload-intent.ts       Server-authorized Cloudinary upload records
   routes/
-    api.ts                 /api/me and ADMIN-only operator creation
+    api.ts                 Mounts the API routers and resource aliases
+    categories.ts          Waste category catalogue + administration
+    service-areas.ts       Service area (active-area) administration
+    recycling-centers.ts   Recycling center administration
+    profile.ts             /api/me and /api/profile
+    operators.ts           ADMIN-only operator administration
+    uploads.ts             Signed Cloudinary upload + completion
     health.ts              Health and readiness endpoints
+  services/
+    cloudinary.ts          Upload policies, signing, URL and asset validation
+    upload-intents.ts      Resolves client image references to completed uploads
   scripts/
     seed.ts                Idempotent development seed data
     bootstrap-admin.ts     Guarded one-time ADMIN bootstrap
@@ -183,7 +271,10 @@ src/
     auth.ts                Auth context and token types
     enums.ts               Exact specification enums
     express.d.ts           Request augmentation for verified user/auth
-  utils/logger.ts          Pino logger with secret redaction
+  utils/
+    logger.ts              Pino logger with secret redaction
+    users.ts               Public user serializer
+    validation.ts          Shared ObjectId, pagination and query helpers
 tests/                     Vitest + Supertest tests
 ```
 

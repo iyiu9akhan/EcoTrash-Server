@@ -7,6 +7,10 @@ import { createAuth } from './auth/better-auth.js';
 import { createJwtVerifierFromEnv } from './auth/token-verifier.js';
 import { EnvValidationError, loadEnv } from './config/env.js';
 import { connectToDatabase, disconnectFromDatabase, getDatabase } from './db/mongoose.js';
+import {
+  createCloudinaryAdminClient,
+  type UploadIntegration,
+} from './services/cloudinary.js';
 import { createLogger } from './utils/logger.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -62,6 +66,26 @@ async function main(): Promise<void> {
   await connectToDatabase(env.MONGODB_URI, logger);
 
   const auth = createAuth({ db: getDatabase(), env });
+
+  let uploadIntegration: UploadIntegration | undefined;
+  if (
+    env.CLOUDINARY_CLOUD_NAME !== undefined &&
+    env.CLOUDINARY_API_KEY !== undefined &&
+    env.CLOUDINARY_API_SECRET !== undefined
+  ) {
+    const config = {
+      cloudName: env.CLOUDINARY_CLOUD_NAME,
+      apiKey: env.CLOUDINARY_API_KEY,
+      apiSecret: env.CLOUDINARY_API_SECRET,
+      folderRoot: env.CLOUDINARY_FOLDER_ROOT,
+      uploadTtlSeconds: env.CLOUDINARY_UPLOAD_TTL_SECONDS,
+    };
+    uploadIntegration = {
+      config,
+      adminClient: createCloudinaryAdminClient(config),
+    };
+  }
+
   const app = createApp({
     frontendOrigin: env.FRONTEND_ORIGIN,
     logger,
@@ -69,6 +93,7 @@ async function main(): Promise<void> {
       auth,
       verifyToken: createJwtVerifierFromEnv(env),
     },
+    ...(uploadIntegration ? { uploadIntegration } : {}),
   });
   const server = createServer(app);
 
