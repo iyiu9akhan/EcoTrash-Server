@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { Types } from 'mongoose';
 import { loadDatabaseEnv } from '../config/env.js';
 import { connectToDatabase, disconnectFromDatabase } from '../db/mongoose.js';
 import { RecyclingCenterModel } from '../models/recycling-center.js';
@@ -53,21 +54,24 @@ const SAMPLE_CATEGORIES = [
 
 const SAMPLE_AREAS = [
   {
-    name: 'Downtown',
+    _id: new Types.ObjectId('6b24481ec0767093a0028757'),
+    name: 'Central Dhaka (Tejgaon & Motijheel)',
     code: 'DOWNTOWN',
-    description: 'Central business and residential district',
+    description: 'Commercial and residential hub in central Dhaka',
     isActive: true,
   },
   {
-    name: 'North District',
+    _id: new Types.ObjectId('6b24481ec0767093a0028758'),
+    name: 'North Dhaka (Uttara & Mirpur)',
     code: 'NORTH',
-    description: 'Northern residential district',
+    description: 'Northern residential and pickup zone',
     isActive: true,
   },
   {
-    name: 'South District',
+    _id: new Types.ObjectId('6b24481ec0767093a0028759'),
+    name: 'South Dhaka (Dhanmondi & Mohammadpur)',
     code: 'SOUTH',
-    description: 'Southern residential and industrial district',
+    description: 'Southern residential and mixed-use zone',
     isActive: true,
   },
 ] as const;
@@ -77,7 +81,7 @@ const SAMPLE_CENTERS = [
     name: 'Central Recycling Hub',
     code: 'RC-CENTRAL',
     areaCode: 'DOWNTOWN',
-    address: '100 Green Way, Downtown',
+    address: '27 Motijheel Commercial Area, Dhaka 1000',
     contactEmail: 'central@ecotrash.example',
     capacityKgPerDay: 5000,
     categoryNames: ['Plastic', 'Paper & Cardboard', 'Glass', 'Metal'],
@@ -87,7 +91,7 @@ const SAMPLE_CENTERS = [
     name: 'North Processing Center',
     code: 'RC-NORTH',
     areaCode: 'NORTH',
-    address: '25 Circular Avenue, North District',
+    address: '42 Tejgaon Industrial Area, Dhaka 1208',
     contactEmail: 'north@ecotrash.example',
     capacityKgPerDay: 3000,
     categoryNames: ['Plastic', 'Paper & Cardboard', 'Organic Waste'],
@@ -97,7 +101,7 @@ const SAMPLE_CENTERS = [
     name: 'South Recovery Facility',
     code: 'RC-SOUTH',
     areaCode: 'SOUTH',
-    address: '8 Reuse Road, South District',
+    address: '18 Satmasjid Road, Mohammadpur, Dhaka 1207',
     contactEmail: 'south@ecotrash.example',
     capacityKgPerDay: 4000,
     categoryNames: ['Glass', 'Metal', 'E-Waste'],
@@ -131,12 +135,24 @@ async function seed(): Promise<void> {
     }
 
     for (const area of SAMPLE_AREAS) {
+      // Keyed by code so an existing document keeps its _id (and every
+      // reference to it); the canonical _id applies only when creating.
       const result = await ServiceAreaModel.updateOne(
         { code: area.code },
-        { $setOnInsert: area },
+        {
+          $set: { name: area.name, description: area.description },
+          $setOnInsert: { _id: area._id, code: area.code, isActive: area.isActive },
+        },
         { upsert: true },
       );
-      logger.info({ area: area.code, inserted: result.upsertedCount === 1 }, 'Seeded service area');
+      logger.info(
+        {
+          area: area.code,
+          inserted: result.upsertedCount === 1,
+          updated: result.modifiedCount === 1,
+        },
+        'Seeded service area',
+      );
     }
 
     for (const center of SAMPLE_CENTERS) {
@@ -151,15 +167,16 @@ async function seed(): Promise<void> {
         .select('_id')
         .lean();
 
+      // Only localization fields are refreshed on an existing center: code,
+      // links, capacities and acceptedCategoryIds stay exactly as they are.
       const result = await RecyclingCenterModel.updateOne(
         { code: center.code },
         {
+          $set: { address: center.address, contactEmail: center.contactEmail },
           $setOnInsert: {
             name: center.name,
             code: center.code,
             serviceAreaId: area._id,
-            address: center.address,
-            contactEmail: center.contactEmail,
             capacityKgPerDay: center.capacityKgPerDay,
             acceptedCategoryIds: categories.map((category) => category._id),
             isActive: center.isActive,
@@ -168,7 +185,11 @@ async function seed(): Promise<void> {
         { upsert: true },
       );
       logger.info(
-        { center: center.code, inserted: result.upsertedCount === 1 },
+        {
+          center: center.code,
+          inserted: result.upsertedCount === 1,
+          updated: result.modifiedCount === 1,
+        },
         'Seeded recycling center',
       );
     }

@@ -207,9 +207,22 @@ npm run seed
 ```
 
 The seed is idempotent: categories are keyed by name, areas and centers by code,
-and existing documents are never overwritten (`$setOnInsert`). It creates sample
-categories, service areas and recycling centers only - never an admin user. In
-production it refuses to run unless forced:
+and no record is ever duplicated. Categories are insert-only (`$setOnInsert`).
+Service areas keep their existing `_id` (and any references to it) while their
+Dhaka-localized name and description are refreshed; recycling centers keep their
+code, links, capacity and `acceptedCategoryIds` while their address and contact
+email are refreshed. It creates sample categories, service areas and recycling
+centers only - never an admin user.
+
+Sample recycling centers (Dhaka):
+
+| Code | Address | Contact |
+| --- | --- | --- |
+| `RC-CENTRAL` | 27 Motijheel Commercial Area, Dhaka 1000 | `central@ecotrash.example` |
+| `RC-NORTH` | 42 Tejgaon Industrial Area, Dhaka 1208 | `north@ecotrash.example` |
+| `RC-SOUTH` | 18 Satmasjid Road, Mohammadpur, Dhaka 1207 | `south@ecotrash.example` |
+
+In production it refuses to run unless forced:
 
 ```sh
 npm run seed -- --force
