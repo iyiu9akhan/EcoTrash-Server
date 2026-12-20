@@ -132,6 +132,26 @@ describe('CollectionRequest model', () => {
 
     await expect(request.validate()).rejects.toThrow(/scheduledAt/);
   });
+
+  it('defaults the saved price, currency and status trail', () => {
+    const request = new CollectionRequestModel({ ...requestBase, items: [validItem] });
+
+    expect(request.estimatedTotal).toBe(0);
+    expect(request.currency).toBe('BDT');
+    expect(request.statusHistory).toEqual([]);
+    expect(request.paymentStatus).toBe('UNPAID');
+    expect(request.status).toBe('REQUESTED');
+  });
+
+  it('rejects an unknown preferred pickup slot', async () => {
+    const request = new CollectionRequestModel({
+      ...requestBase,
+      preferredTimeSlot: 'midnight',
+      items: [validItem],
+    });
+
+    expect((await validationErrors(request))['preferredTimeSlot']).toBeDefined();
+  });
 });
 
 describe('Payment model', () => {

@@ -85,6 +85,13 @@ require a Bearer JWT and the role listed below.
 | GET | `/api/recycling-centers/active` | public | Active centers |
 | GET | `/api/recycling-centers/:id` | public | One center |
 | POST/PATCH/DELETE | `/api/recycling-centers[/:id]` | ADMIN | Recycling center administration |
+| GET | `/api/collection-requests` | signed in | Own pickup requests only (`status`, `page`, `limit`) |
+| POST | `/api/collection-requests` | CUSTOMER | Submit a pickup request; server computes snapshots and saved price |
+| GET | `/api/collection-requests/summary` | signed in | Own request counts, saved value and paid total |
+| GET | `/api/collection-requests/:id` | owner | One own request with items and status timeline |
+| POST | `/api/collection-requests/:id/cancel` | CUSTOMER owner | Cancel only while REQUESTED, APPROVED or SCHEDULED |
+| GET | `/api/payments` | signed in | Own payment history (`status`, `page`, `limit`) |
+| GET | `/api/payments/:id` | owner | One own payment record |
 | GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments) |
 | GET | `/api/admin/operators/:id` | ADMIN | One operator |
 | POST | `/api/admin/operators` | ADMIN | Create an OPERATOR auth user + profile |
@@ -138,6 +145,26 @@ name a folder or public id chosen by the client. Resource endpoints accept an
 image only as a validated upload public id (or an exact URL previously stored
 by such an upload), never as an arbitrary remote URL.
 
+## Customer pickup requests
+
+`POST /api/collection-requests` accepts only customer-owned intent: items (an
+active category id, estimated kg, optional description and a validated waste
+image), an active service area, pickup address, preferred Dhaka date/window and
+optional instructions. The body is strict: customer ids, operator, status,
+saved price, fee and payment fields are rejected. The server:
+
+- allocates a unique human-readable request number (`ET-YYMMDD-XXXXXX`),
+- snapshots the current category name and Admin price per kg into each item,
+- computes the saved-price estimate in BDT from those snapshots,
+- stores a customer snapshot (profile id, auth user id, name/email from the
+  verified token, phone),
+- initializes `REQUESTED` + `UNPAID` and the first status-timeline entry.
+
+Customers can only list, read and cancel their own requests. Cancellation is
+accepted only in `REQUESTED`, `APPROVED` or `SCHEDULED`; the status filter is
+part of the atomic update, so a collection that has already started can never
+be cancelled. Payment history is likewise scoped to the authenticated customer.
+
 ## Authentication and authorization
 
 Better Auth runs at `http://localhost:5000` with the MongoDB adapter. Google
@@ -176,7 +203,7 @@ Mongoose models and their TypeScript types live in `src/models/`:
 | `WasteCategory`     | Category name, description, required image, price per kg, active flag|
 | `ServiceArea`       | Named service region with a unique code                              |
 | `RecyclingCenter`   | Center address/contacts, service area, accepted categories           |
-| `CollectionRequest` | Request lifecycle, payment status and immutable item snapshots       |
+| `CollectionRequest` | Request lifecycle, request number, saved price, payment status, customer/status history and immutable item snapshots |
 | `Payment`           | Payment amount, currency, status, provider references                |
 | `Notification`      | Per-user messages with read state and related entity references      |
 | `UploadIntent`      | Owner-scoped Cloudinary signature, expected public id and validated asset metadata |
@@ -268,6 +295,8 @@ src/
   routes/
     api.ts                 Mounts the API routers and resource aliases
     categories.ts          Waste category catalogue + administration
+    collection-requests.ts Customer pickup requests, summary and cancellation
+    payments.ts            Customer-scoped payment history
     service-areas.ts       Service area (active-area) administration
     recycling-centers.ts   Recycling center administration
     profile.ts             /api/me and /api/profile

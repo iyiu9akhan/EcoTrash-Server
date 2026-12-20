@@ -2,9 +2,11 @@ import mongoose, { Schema, model } from 'mongoose';
 import type { HydratedDocument, Model, Types } from 'mongoose';
 import {
   PAYMENT_STATUSES,
+  PICKUP_TIME_SLOTS,
   PROCESSING_STATUSES,
   REQUEST_STATUSES,
   type PaymentStatus,
+  type PickupTimeSlot,
   type ProcessingStatus,
   type RequestStatus,
 } from '../types/enums.js';
@@ -30,8 +32,30 @@ export interface CollectionRequestItem {
   processingStatus: ProcessingStatus;
 }
 
+/** Append-only lifecycle trail rendered as the request timeline. */
+export interface CollectionRequestStatusEvent {
+  status: RequestStatus;
+  changedAt: Date;
+  note?: string;
+}
+
+/**
+ * Customer identity at submission time. The auth identity can change later
+ * (name, email, phone), so the request keeps its own immutable copy.
+ */
+export interface CustomerSnapshot {
+  profileId: Types.ObjectId;
+  authUserId: string;
+  name?: string;
+  email?: string;
+  phone?: string;
+}
+
 export interface CollectionRequest {
+  /** Human-readable unique reference, allocated by the server. */
+  requestNumber?: string;
   customerId: Types.ObjectId;
+  customerSnapshot?: CustomerSnapshot;
   serviceAreaId: Types.ObjectId;
   pickupAddress: string;
   contactPhone?: string;
@@ -39,12 +63,23 @@ export interface CollectionRequest {
   /** Independent from `status`; kept in sync by schema validation. */
   paymentStatus: PaymentStatus;
   items: CollectionRequestItem[];
+  preferredDate?: Date;
+  preferredTimeSlot?: PickupTimeSlot;
+  instructions?: string;
+  /** Saved-price estimate in BDT, always recalculated by the server. */
+  estimatedTotal: number;
+  /** Final fee assessed after collection, when available. */
+  finalAmount?: number;
+  currency: string;
   scheduledAt?: Date;
   collectedAt?: Date;
   proofImage?: string;
   proofImagePublicId?: string;
   collectionNotes?: string;
   recyclingCenterId?: Types.ObjectId;
+  statusHistory: CollectionRequestStatusEvent[];
+  cancelledAt?: Date;
+  cancellationReason?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -80,9 +115,31 @@ const collectionRequestItemSchema = new Schema<CollectionRequestItem>(
   { versionKey: false },
 );
 
+const statusEventSchema = new Schema<CollectionRequestStatusEvent>(
+  {
+    status: { type: String, enum: REQUEST_STATUSES, required: true },
+    changedAt: { type: Date, required: true },
+    note: { type: String, trim: true, maxlength: 500 },
+  },
+  { _id: false, versionKey: false },
+);
+
+const customerSnapshotSchema = new Schema<CustomerSnapshot>(
+  {
+    profileId: { type: Schema.Types.ObjectId, ref: 'UserProfile', required: true },
+    authUserId: { type: String, required: true, trim: true, maxlength: 191 },
+    name: { type: String, trim: true, maxlength: 120 },
+    email: { type: String, trim: true, maxlength: 191 },
+    phone: { type: String, trim: true, maxlength: 20 },
+  },
+  { _id: false, versionKey: false },
+);
+
 const collectionRequestSchema = new Schema<CollectionRequest>(
   {
+    requestNumber: { type: String, trim: true, uppercase: true, maxlength: 32 },
     customerId: { type: Schema.Types.ObjectId, ref: 'UserProfile', required: true },
+    customerSnapshot: { type: customerSnapshotSchema },
     serviceAreaId: { type: Schema.Types.ObjectId, ref: 'ServiceArea', required: true },
     pickupAddress: { type: String, required: true, trim: true, maxlength: 500 },
     contactPhone: {
@@ -123,12 +180,27 @@ const collectionRequestSchema = new Schema<CollectionRequest>(
         },
       ],
     },
+    preferredDate: Date,
+    preferredTimeSlot: { type: String, enum: PICKUP_TIME_SLOTS },
+    instructions: { type: String, trim: true, maxlength: 1000 },
+    estimatedTotal: { type: Number, min: 0, default: 0 },
+    finalAmount: { type: Number, min: 0 },
+    currency: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      default: 'BDT',
+      match: [/^[A-Z]{3}$/, 'currency must be a 3-letter ISO 4217 code'],
+    },
     scheduledAt: Date,
     collectedAt: Date,
     proofImage: { type: String, trim: true, maxlength: 2048 },
     proofImagePublicId: { type: String, trim: true, maxlength: 512 },
     collectionNotes: { type: String, trim: true, maxlength: 2000 },
     recyclingCenterId: { type: Schema.Types.ObjectId, ref: 'RecyclingCenter' },
+    statusHistory: { type: [statusEventSchema], default: [] },
+    cancelledAt: Date,
+    cancellationReason: { type: String, trim: true, maxlength: 500 },
   },
   { timestamps: true, collection: 'collection_requests' },
 );
@@ -159,11 +231,14 @@ collectionRequestSchema.pre('validate', function validateLifecycleFields() {
 });
 
 collectionRequestSchema.index({ customerId: 1, createdAt: -1 });
+collectionRequestSchema.index({ customerId: 1, status: 1, createdAt: -1 });
 collectionRequestSchema.index({ status: 1, createdAt: -1 });
 collectionRequestSchema.index({ paymentStatus: 1 });
 collectionRequestSchema.index({ recyclingCenterId: 1, status: 1 });
 collectionRequestSchema.index({ serviceAreaId: 1, status: 1, createdAt: -1 });
 collectionRequestSchema.index({ 'items.categoryId': 1 });
+// Sparse so pre-Phase-08 documents without a request number remain valid.
+collectionRequestSchema.index({ requestNumber: 1 }, { unique: true, sparse: true });
 
 export const CollectionRequestModel: Model<CollectionRequest> =
   (mongoose.models['CollectionRequest'] as Model<CollectionRequest> | undefined) ??

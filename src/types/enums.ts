@@ -23,6 +23,10 @@ export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 export const PAYMENT_STATUSES = ['UNPAID', 'PENDING', 'PAID', 'FAILED'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
+/** Customer-selectable pickup windows, interpreted in Asia/Dhaka. */
+export const PICKUP_TIME_SLOTS = ['09:00-12:00', '12:00-15:00', '15:00-18:00'] as const;
+export type PickupTimeSlot = (typeof PICKUP_TIME_SLOTS)[number];
+
 export const PROCESSING_STATUSES = ['PENDING', 'PROCESSED'] as const;
 export type ProcessingStatus = (typeof PROCESSING_STATUSES)[number];
 

@@ -92,8 +92,15 @@ describe('Cloudinary signature', () => {
     expect(signed.publicId).toBe(`ecotrash/waste-items/${ownerId}/asset-1`);
     expect(signed.uploadParams['public_id']).toBe('asset-1');
     expect(signed.uploadParams['folder']).toBe(signed.folder);
-    expect(signed.uploadParams['max_file_size']).toBe(String(5 * 1024 * 1024));
     expect(signed.uploadParams['allowed_formats']).toBe('jpg,png,webp');
+    // Unsupported fields such as max_file_size must never be signed or sent:
+    // Cloudinary would reject the signature. The size limit is enforced by the
+    // client check and the server-side asset validation instead.
+    expect(signed.uploadParams).not.toHaveProperty('max_file_size');
+    expect(signed.maxFileSize).toBe(5 * 1024 * 1024);
+    expect(signed.signature).toBe(
+      signCloudinaryParams(signed.uploadParams, config.apiSecret),
+    );
     expect(signed.expiresAt.toISOString()).toBe('2026-01-01T00:05:00.000Z');
     expect(JSON.stringify(signed)).not.toContain('api-secret');
   });

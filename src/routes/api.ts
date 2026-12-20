@@ -3,7 +3,9 @@ import type { Auth } from '../auth/better-auth.js';
 import type { AuthDependencies } from '../middleware/auth.js';
 import type { UploadIntegration } from '../services/cloudinary.js';
 import { createCategoryRouter } from './categories.js';
+import { createCollectionRequestRouter } from './collection-requests.js';
 import { createOperatorRouter } from './operators.js';
+import { createPaymentRouter } from './payments.js';
 import { createProfileRouter } from './profile.js';
 import { createRecyclingCenterRouter } from './recycling-centers.js';
 import { createServiceAreaRouter } from './service-areas.js';
@@ -36,6 +38,11 @@ export function createApiRouter({
   });
   const serviceAreaRouter = createServiceAreaRouter({ authDependencies });
   const recyclingCenterRouter = createRecyclingCenterRouter({ authDependencies });
+  const collectionRequestRouter = createCollectionRequestRouter({
+    authDependencies,
+    ...(uploadIntegration ? { uploadIntegration } : {}),
+  });
+  const paymentRouter = createPaymentRouter({ authDependencies });
   const uploadRouter = createUploadRouter({
     authDependencies,
     ...(uploadIntegration ? { uploadIntegration } : {}),
@@ -62,6 +69,9 @@ export function createApiRouter({
   router.use('/centers', recyclingCenterRouter);
   router.use('/admin/recycling-centers', recyclingCenterRouter);
   router.use('/admin/centers', recyclingCenterRouter);
+
+  router.use('/collection-requests', collectionRequestRouter);
+  router.use('/payments', paymentRouter);
 
   router.use('/uploads', uploadRouter);
   router.use('/admin/uploads', uploadRouter);

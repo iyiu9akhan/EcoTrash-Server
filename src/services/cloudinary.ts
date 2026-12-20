@@ -193,7 +193,6 @@ export function createSignedUpload({
     folder,
     public_id: assetId,
     allowed_formats: uniqueFormats.join(','),
-    max_file_size: policy.maxBytes,
     overwrite: false,
   };
 
@@ -209,14 +208,11 @@ export function createSignedUpload({
     allowedFormats: uniqueFormats,
     maxFileSize: policy.maxBytes,
     expiresAt: new Date(now.getTime() + config.uploadTtlSeconds * 1_000),
-    uploadParams: {
-      timestamp: String(timestamp),
-      folder,
-      public_id: assetId,
-      allowed_formats: uniqueFormats.join(','),
-      max_file_size: String(policy.maxBytes),
-      overwrite: 'false',
-    },
+    // Derived from the exact signed object so the multipart fields can never
+    // drift from what was hashed (the cause of "Invalid Signature" errors).
+    uploadParams: Object.fromEntries(
+      Object.entries(signedParams).map(([key, value]) => [key, String(value)]),
+    ),
   };
 }
 

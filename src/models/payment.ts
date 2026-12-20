@@ -36,7 +36,7 @@ const paymentSchema = new Schema<Payment>(
       required: true,
       uppercase: true,
       trim: true,
-      default: 'USD',
+      default: 'BDT',
       match: [/^[A-Z]{3}$/, 'currency must be a 3-letter ISO 4217 code'],
     },
     status: {
