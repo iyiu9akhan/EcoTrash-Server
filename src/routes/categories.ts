@@ -11,10 +11,12 @@ import type { UploadIntegration } from '../services/cloudinary.js';
 import { resolveCompletedUpload } from '../services/upload-intents.js';
 import {
   booleanQuerySchema,
+  buildSort,
   escapeRegExp,
   objectIdSchema,
   paginationMeta,
   parsePagination,
+  sortOrderSchema,
 } from '../utils/validation.js';
 
 type CategoryLike = WasteCategory & { _id: Types.ObjectId };
@@ -59,6 +61,8 @@ const updateCategorySchema = z
 const listQuerySchema = z.object({
   isActive: booleanQuerySchema.optional(),
   q: z.string().trim().max(120).optional(),
+  sort: z.enum(['name', 'pricePerKg', 'isActive', 'createdAt', 'updatedAt']).optional(),
+  order: sortOrderSchema,
 });
 
 export function toPublicCategory(category: CategoryLike) {
@@ -149,7 +153,7 @@ export function createCategoryRouter({
 
     const [categories, total] = await Promise.all([
       WasteCategoryModel.find(query)
-        .sort({ isActive: -1, name: 1, _id: 1 })
+        .sort(buildSort(filters.sort, filters.order, { isActive: -1, name: 1, _id: 1 }))
         .skip(pagination.skip)
         .limit(pagination.limit)
         .lean(),

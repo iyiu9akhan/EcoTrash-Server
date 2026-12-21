@@ -11,10 +11,12 @@ import { UserProfileModel } from '../models/user-profile.js';
 import { WasteCategoryModel } from '../models/waste-category.js';
 import {
   booleanQuerySchema,
+  buildSort,
   escapeRegExp,
   objectIdSchema,
   paginationMeta,
   parsePagination,
+  sortOrderSchema,
   toObjectId,
 } from '../utils/validation.js';
 
@@ -76,6 +78,10 @@ const listQuerySchema = z.object({
   categoryId: objectIdSchema.optional(),
   isActive: booleanQuerySchema.optional(),
   q: z.string().trim().max(120).optional(),
+  sort: z
+    .enum(['name', 'code', 'capacityKgPerDay', 'isActive', 'createdAt', 'updatedAt'])
+    .optional(),
+  order: sortOrderSchema,
 });
 
 export function toPublicRecyclingCenter(center: RecyclingCenterLike) {
@@ -150,7 +156,7 @@ export function createRecyclingCenterRouter({
 
     const [centers, total] = await Promise.all([
       RecyclingCenterModel.find(query)
-        .sort({ isActive: -1, name: 1, _id: 1 })
+        .sort(buildSort(filters.sort, filters.order, { isActive: -1, name: 1, _id: 1 }))
         .skip(pagination.skip)
         .limit(pagination.limit)
         .lean(),

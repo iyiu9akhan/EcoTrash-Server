@@ -69,17 +69,9 @@ function isOperatorAssignedToRequest(
   user: UserProfileDocument,
   request: CollectionRequestDocument,
 ): boolean {
-  if (request.recyclingCenterId) {
-    return (
-      user.recyclingCenterId !== undefined &&
-      String(user.recyclingCenterId) === String(request.recyclingCenterId)
-    );
-  }
-
-  return (
-    user.serviceAreaId !== undefined &&
-    String(user.serviceAreaId) === String(request.serviceAreaId)
-  );
+  // Strict ownership: the request must be assigned to this operator. Being in
+  // the same service area or recycling center is not enough.
+  return request.operatorId !== undefined && String(request.operatorId) === String(user._id);
 }
 
 async function loadRequest(requestId: string): Promise<CollectionRequestDocument> {
@@ -232,7 +224,12 @@ async function authorizeUpload(
       }
 
       const request = await loadRequest(input.targetId);
-      if (user.role !== 'ADMIN' && !isOperatorAssignedToRequest(user, request)) {
+      // Strict ownership: a proof image belongs to the operator the request
+      // is assigned to, not merely to an operator of the same area.
+      const isAssignedOperator =
+        request.operatorId !== undefined &&
+        String(request.operatorId) === String(user._id);
+      if (user.role !== 'ADMIN' && !isAssignedOperator) {
         throw new AppError('You are not assigned to this collection request', {
           statusCode: 403,
           code: 'FORBIDDEN',

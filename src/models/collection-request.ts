@@ -66,6 +66,12 @@ export interface CollectionRequest {
   preferredDate?: Date;
   preferredTimeSlot?: PickupTimeSlot;
   instructions?: string;
+  /** OPERATOR assigned by an ADMIN during review. */
+  operatorId?: Types.ObjectId;
+  operatorAssignedAt?: Date;
+  approvedAt?: Date;
+  rejectedAt?: Date;
+  rejectionReason?: string;
   /** Saved-price estimate in BDT, always recalculated by the server. */
   estimatedTotal: number;
   /** Final fee assessed after collection, when available. */
@@ -183,6 +189,11 @@ const collectionRequestSchema = new Schema<CollectionRequest>(
     preferredDate: Date,
     preferredTimeSlot: { type: String, enum: PICKUP_TIME_SLOTS },
     instructions: { type: String, trim: true, maxlength: 1000 },
+    operatorId: { type: Schema.Types.ObjectId, ref: 'UserProfile' },
+    operatorAssignedAt: Date,
+    approvedAt: Date,
+    rejectedAt: Date,
+    rejectionReason: { type: String, trim: true, maxlength: 500 },
     estimatedTotal: { type: Number, min: 0, default: 0 },
     finalAmount: { type: Number, min: 0 },
     currency: {
@@ -221,7 +232,11 @@ collectionRequestSchema.pre('validate', function validateLifecycleFields() {
     this.invalidate('collectedAt', 'collectedAt is required when the request is COMPLETED');
   }
 
+  // A collection can legitimately happen before or after the planned slot, so
+  // the actual timestamp wins once collection is recorded. The comparison only
+  // guards the contradictory pre-collection state of a SCHEDULED request.
   if (
+    this.status === 'SCHEDULED' &&
     this.scheduledAt !== undefined &&
     this.collectedAt !== undefined &&
     this.collectedAt < this.scheduledAt
@@ -236,6 +251,7 @@ collectionRequestSchema.index({ status: 1, createdAt: -1 });
 collectionRequestSchema.index({ paymentStatus: 1 });
 collectionRequestSchema.index({ recyclingCenterId: 1, status: 1 });
 collectionRequestSchema.index({ serviceAreaId: 1, status: 1, createdAt: -1 });
+collectionRequestSchema.index({ operatorId: 1, status: 1, createdAt: -1 });
 collectionRequestSchema.index({ 'items.categoryId': 1 });
 // Sparse so pre-Phase-08 documents without a request number remain valid.
 collectionRequestSchema.index({ requestNumber: 1 }, { unique: true, sparse: true });

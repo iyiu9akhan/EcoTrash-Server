@@ -10,9 +10,12 @@ import { UserProfileModel } from '../models/user-profile.js';
 import { toPublicUser } from '../utils/users.js';
 import {
   booleanQuerySchema,
+  buildSort,
+  escapeRegExp,
   objectIdSchema,
   paginationMeta,
   parsePagination,
+  sortOrderSchema,
   toObjectId,
 } from '../utils/validation.js';
 
@@ -60,6 +63,9 @@ const listQuerySchema = z.object({
   isActive: booleanQuerySchema.optional(),
   serviceAreaId: objectIdSchema.optional(),
   recyclingCenterId: objectIdSchema.optional(),
+  q: z.string().trim().max(120).optional(),
+  sort: z.enum(['phone', 'isActive', 'createdAt', 'updatedAt']).optional(),
+  order: sortOrderSchema,
 });
 
 async function assertAssignments(
@@ -121,10 +127,18 @@ export function createOperatorRouter({
     if (filters.recyclingCenterId !== undefined) {
       query['recyclingCenterId'] = toObjectId(filters.recyclingCenterId);
     }
+    if (filters.q !== undefined) {
+      // Operator names and emails live in Better Auth's user collection; this
+      // profile collection owns the app-side fields, so search those.
+      const pattern = new RegExp(escapeRegExp(filters.q), 'i');
+      query['$or'] = [{ phone: pattern }, { authUserId: pattern }];
+    }
 
     const [operators, total] = await Promise.all([
       UserProfileModel.find(query)
-        .sort({ isActive: -1, createdAt: -1, _id: 1 })
+        .sort(
+          buildSort(filters.sort, filters.order, { isActive: -1, createdAt: -1, _id: 1 }),
+        )
         .skip(pagination.skip)
         .limit(pagination.limit),
       UserProfileModel.countDocuments(query),

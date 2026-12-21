@@ -48,6 +48,27 @@ export const booleanQuerySchema = z
   .enum(['true', 'false', '1', '0'])
   .transform((value) => value === 'true' || value === '1');
 
+/** Allowlisted sort direction shared by admin list endpoints. */
+export const sortOrderSchema = z.enum(['asc', 'desc']).default('desc');
+
+/**
+ * Builds a Mongo sort object for an allowlisted field. Callers validate the
+ * field name with their own enum before passing it here, and the fallback is
+ * used when no explicit sort was requested.
+ */
+export function buildSort(
+  field: string | undefined,
+  order: 'asc' | 'desc',
+  fallback: Record<string, 1 | -1>,
+): Record<string, 1 | -1> {
+  if (field === undefined) {
+    return fallback;
+  }
+
+  const direction: 1 | -1 = order === 'asc' ? 1 : -1;
+  return { [field]: direction, _id: direction };
+}
+
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

@@ -20,7 +20,7 @@ export interface CollectionRequestRouterOptions {
   uploadIntegration?: UploadIntegration;
 }
 
-type CollectionRequestLike = CollectionRequest & { _id: Types.ObjectId };
+export type CollectionRequestLike = CollectionRequest & { _id: Types.ObjectId };
 
 export interface PublicServiceAreaRef {
   name: string;

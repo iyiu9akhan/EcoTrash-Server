@@ -72,6 +72,62 @@ describe('profile routes', () => {
     expect(updateSpy.mock.calls[0]?.[0]).toEqual(customer._id);
   });
 
+  it('clears the profile image when the client sends explicit nulls', async () => {
+    const updated = new UserProfileModel({
+      _id: customer._id,
+      authUserId: customer.authUserId,
+      role: 'CUSTOMER',
+      isActive: true,
+    });
+    const updateSpy = vi
+      .spyOn(UserProfileModel, 'findByIdAndUpdate')
+      .mockResolvedValue(updated as never);
+
+    const app = createTestApp(customer);
+    const response = await request(app)
+      .patch('/api/me')
+      .set('Authorization', 'Bearer token')
+      .send({ profileImage: null, profileImagePublicId: null });
+
+    expect(response.status).toBe(200);
+    expect(response.body.user.profileImage).toBeNull();
+    expect(response.body.user.profileImagePublicId).toBeNull();
+
+    const update = updateSpy.mock.calls[0]?.[1] as {
+      $set?: Record<string, unknown>;
+      $unset?: Record<string, unknown>;
+    };
+    expect(update.$set).toEqual({});
+    expect(update.$unset).toEqual({ profileImage: 1, profileImagePublicId: 1 });
+  });
+
+  it('does not touch the profile image when it is omitted', async () => {
+    const updated = new UserProfileModel({
+      _id: customer._id,
+      authUserId: customer.authUserId,
+      role: 'CUSTOMER',
+      isActive: true,
+      phone: '+8801711111111',
+    });
+    const updateSpy = vi
+      .spyOn(UserProfileModel, 'findByIdAndUpdate')
+      .mockResolvedValue(updated as never);
+
+    const app = createTestApp(customer);
+    const response = await request(app)
+      .patch('/api/me')
+      .set('Authorization', 'Bearer token')
+      .send({ phone: '+8801711111111' });
+
+    expect(response.status).toBe(200);
+    const update = updateSpy.mock.calls[0]?.[1] as {
+      $set?: Record<string, unknown>;
+      $unset?: Record<string, unknown>;
+    };
+    expect(update.$set).toEqual({ phone: '+8801711111111' });
+    expect(update.$unset).toBeUndefined();
+  });
+
   it('rejects role, active state and assignment changes', async () => {
     const app = createTestApp(customer);
 

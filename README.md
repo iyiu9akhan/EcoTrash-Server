@@ -90,9 +90,21 @@ require a Bearer JWT and the role listed below.
 | GET | `/api/collection-requests/summary` | signed in | Own request counts, saved value and paid total |
 | GET | `/api/collection-requests/:id` | owner | One own request with items and status timeline |
 | POST | `/api/collection-requests/:id/cancel` | CUSTOMER owner | Cancel only while REQUESTED, APPROVED or SCHEDULED |
+| GET | `/api/operator/collection-requests` | OPERATOR (own) / ADMIN | Assigned queue (`status`, `sort`, `order`, `page`, `limit`) |
+| GET | `/api/operator/collection-requests/summary` | OPERATOR (own) / ADMIN | Assigned counts and BDT totals |
+| GET | `/api/operator/collection-requests/:id` | assigned OPERATOR / ADMIN | One assigned request with customer context |
+| POST | `/api/operator/collection-requests/:id/schedule` | assigned OPERATOR | Confirm the Dhaka date/time and set SCHEDULED |
+| POST | `/api/operator/collection-requests/:id/collect` | assigned OPERATOR | Capture actual kg, proof and notes; calculate the final fee |
 | GET | `/api/payments` | signed in | Own payment history (`status`, `page`, `limit`) |
 | GET | `/api/payments/:id` | owner | One own payment record |
-| GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments) |
+| GET | `/api/admin/overview` | ADMIN | Platform metrics: requests by status, operators, catalogue counts |
+| GET | `/api/admin/collection-requests` | ADMIN | All requests (`q`, `status`, `paymentStatus`, `serviceAreaId`, `operatorId`, `sort`, `order`, `page`, `limit`) |
+| GET | `/api/admin/collection-requests/:id` | ADMIN | One request with customer and operator context |
+| POST | `/api/admin/collection-requests/:id/approve` | ADMIN | Assign an ACTIVE operator and set APPROVED |
+| POST | `/api/admin/collection-requests/:id/reject` | ADMIN | Reject with a required reason |
+| POST | `/api/admin/collection-requests/:id/reassign` | ADMIN | Reassign to another ACTIVE operator before collection |
+| DELETE | `/api/admin/collection-requests/:id` | ADMIN | Delete only when there is no collection or payment history |
+| GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments, `q`, `sort`) |
 | GET | `/api/admin/operators/:id` | ADMIN | One operator |
 | POST | `/api/admin/operators` | ADMIN | Create an OPERATOR auth user + profile |
 | PATCH | `/api/admin/operators/:id` | ADMIN | Update phone/assignments/active state |
@@ -103,7 +115,12 @@ require a Bearer JWT and the role listed below.
 Convenience aliases are mounted for the same routers: `/api/areas` for service
 areas, `/api/centers` for recycling centers, `/api/waste-categories` for
 categories, and the same resources under `/api/admin/*`. `/api/operators` is an
-alias of `/api/admin/operators`.
+alias of `/api/admin/operators`. The `/api/admin/*` catalogue aliases require
+ADMIN even for reads; the non-admin aliases keep their public reads.
+
+Admin list endpoints accept an allowlisted `sort` field plus `order=asc|desc`
+and cap `limit` at 100. Operator `q` searches the profile fields the server owns
+(phone and auth user id); names and emails live in Better Auth.
 
 Readiness returns `503` with a JSON body when the database is unavailable.
 Deleting a service area, recycling center or category that is still referenced
@@ -165,6 +182,33 @@ accepted only in `REQUESTED`, `APPROVED` or `SCHEDULED`; the status filter is
 part of the atomic update, so a collection that has already started can never
 be cancelled. Payment history is likewise scoped to the authenticated customer.
 
+## Operator collection workflow
+
+Operator endpoints live under `/api/operator/collection-requests`. Reads accept
+`OPERATOR` and `ADMIN`, but every query for an operator is filtered by
+`operatorId = authenticated operator`: another operator's request is answered
+with `404`, never with data. Scheduling and collection capture are `OPERATOR`
+only and repeat the same ownership filter inside the atomic update.
+
+- **Schedule**: `POST /:id/schedule` accepts `scheduledDate` (`YYYY-MM-DD`) and
+  `scheduledTime` (`HH:mm`), interpreted in Asia/Dhaka. Only an assigned
+  `APPROVED` request can move to `SCHEDULED`; invalid states return `409`. The
+  transition appends to the status timeline and notifies the customer.
+- **Capture**: `POST /:id/collect` accepts exactly one positive
+  `actualWeightKg` per material already on the request (unknown, missing or
+  duplicate categories are rejected), an optional validated
+  `COLLECTION_PROOF_IMAGE`, notes and an optional ISO `collectedAt`. The body is
+  strict: saved per-kg prices, line totals and `finalAmount` are rejected.
+- **Fee**: the server computes `Σ(actual kg × unitPriceAtRequest)` from the
+  immutable snapshots saved on the request, rounds once to BDT, persists
+  `finalAmount`, records `collectedAt`, appends `COLLECTED` and then
+  `AWAITING_PAYMENT` to the timeline, and notifies the customer that payment is
+  due. The operator can never type or override the fee.
+- The actual `collectedAt` timestamp is recorded when capture happens; it is
+  not blocked by the planned slot, because an operator can arrive early or
+  late. Proof-image signatures require the request to be assigned to the
+  authenticating operator (ADMIN excepted).
+
 ## Authentication and authorization
 
 Better Auth runs at `http://localhost:5000` with the MongoDB adapter. Google
@@ -212,7 +256,10 @@ Mongoose models and their TypeScript types live in `src/models/`:
 `unitPriceAtRequest`, `estimatedWeightKg`, `description`, `wasteImage`) so later
 category edits never rewrite history. Processing fields (`actualWeightKg`,
 `recyclableWeightKg`, `nonRecyclableWeightKg`, `recyclingCenterId`,
-`processingNotes`, `processingStatus`) remain updatable.
+`processingNotes`, `processingStatus`) remain updatable. Admin review adds
+`operatorId`, `operatorAssignedAt`, `approvedAt`, `rejectedAt` and
+`rejectionReason`; each transition appends to `statusHistory` and queues
+`Notification` records for the customer and affected operator.
 
 Schema-level rules include non-empty item arrays, weight consistency, payment
 status versus request status, required lifecycle dates, positive payment
@@ -294,8 +341,11 @@ src/
     upload-intent.ts       Server-authorized Cloudinary upload records
   routes/
     api.ts                 Mounts the API routers and resource aliases
+    admin-overview.ts      ADMIN platform metrics
+    admin-collection-requests.ts ADMIN request review, assignment and guarded deletion
     categories.ts          Waste category catalogue + administration
     collection-requests.ts Customer pickup requests, summary and cancellation
+    operator-collection-requests.ts Operator queue, schedule and collection capture
     payments.ts            Customer-scoped payment history
     service-areas.ts       Service area (active-area) administration
     recycling-centers.ts   Recycling center administration

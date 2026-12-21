@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import type { Auth } from '../auth/better-auth.js';
-import type { AuthDependencies } from '../middleware/auth.js';
+import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
 import type { UploadIntegration } from '../services/cloudinary.js';
+import { createAdminCollectionRequestRouter } from './admin-collection-requests.js';
+import { createAdminOverviewRouter } from './admin-overview.js';
 import { createCategoryRouter } from './categories.js';
 import { createCollectionRequestRouter } from './collection-requests.js';
+import { createOperatorCollectionRequestRouter } from './operator-collection-requests.js';
 import { createOperatorRouter } from './operators.js';
 import { createPaymentRouter } from './payments.js';
 import { createProfileRouter } from './profile.js';
@@ -32,6 +35,10 @@ export function createApiRouter({
     ...(uploadIntegration ? { uploadIntegration } : {}),
   });
   const operatorRouter = createOperatorRouter({ auth, authDependencies });
+  const adminOverviewRouter = createAdminOverviewRouter({ authDependencies });
+  const adminCollectionRequestRouter = createAdminCollectionRequestRouter({
+    authDependencies,
+  });
   const categoryRouter = createCategoryRouter({
     authDependencies,
     ...(uploadIntegration ? { uploadIntegration } : {}),
@@ -39,6 +46,10 @@ export function createApiRouter({
   const serviceAreaRouter = createServiceAreaRouter({ authDependencies });
   const recyclingCenterRouter = createRecyclingCenterRouter({ authDependencies });
   const collectionRequestRouter = createCollectionRequestRouter({
+    authDependencies,
+    ...(uploadIntegration ? { uploadIntegration } : {}),
+  });
+  const operatorCollectionRequestRouter = createOperatorCollectionRequestRouter({
     authDependencies,
     ...(uploadIntegration ? { uploadIntegration } : {}),
   });
@@ -50,31 +61,38 @@ export function createApiRouter({
 
   // Reads are public; every write below carries requireAuth + requireRole.
   // Aliases keep the resource names used by different clients consistent.
+  // The /api/admin/* catalogue aliases require ADMIN even for reads.
+  const authenticate = requireAuth(authDependencies);
+  const adminAliasOnly = [authenticate, requireRole('ADMIN')] as const;
+
   router.use('/me', profileRouter);
   router.use('/profile', profileRouter);
   router.use('/operators', operatorRouter);
   router.use('/admin/operators', operatorRouter);
+  router.use('/admin/collection-requests', adminCollectionRequestRouter);
+  router.use('/admin', adminOverviewRouter);
 
   router.use('/categories', categoryRouter);
   router.use('/waste-categories', categoryRouter);
-  router.use('/admin/categories', categoryRouter);
-  router.use('/admin/waste-categories', categoryRouter);
+  router.use('/admin/categories', ...adminAliasOnly, categoryRouter);
+  router.use('/admin/waste-categories', ...adminAliasOnly, categoryRouter);
 
   router.use('/service-areas', serviceAreaRouter);
   router.use('/areas', serviceAreaRouter);
-  router.use('/admin/service-areas', serviceAreaRouter);
-  router.use('/admin/areas', serviceAreaRouter);
+  router.use('/admin/service-areas', ...adminAliasOnly, serviceAreaRouter);
+  router.use('/admin/areas', ...adminAliasOnly, serviceAreaRouter);
 
   router.use('/recycling-centers', recyclingCenterRouter);
   router.use('/centers', recyclingCenterRouter);
-  router.use('/admin/recycling-centers', recyclingCenterRouter);
-  router.use('/admin/centers', recyclingCenterRouter);
+  router.use('/admin/recycling-centers', ...adminAliasOnly, recyclingCenterRouter);
+  router.use('/admin/centers', ...adminAliasOnly, recyclingCenterRouter);
 
   router.use('/collection-requests', collectionRequestRouter);
+  router.use('/operator/collection-requests', operatorCollectionRequestRouter);
   router.use('/payments', paymentRouter);
 
   router.use('/uploads', uploadRouter);
-  router.use('/admin/uploads', uploadRouter);
+  router.use('/admin/uploads', ...adminAliasOnly, uploadRouter);
 
   return router;
 }

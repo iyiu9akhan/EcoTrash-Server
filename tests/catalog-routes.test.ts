@@ -88,4 +88,15 @@ describe('category routes', () => {
     expect(response.status).toBe(400);
     expect(response.body).toMatchObject({ error: { code: 'UNTRUSTED_IMAGE_URL' } });
   });
+
+  it('requires ADMIN for /api/admin aliases even on reads', async () => {
+    const app = createTestApp(customer);
+
+    const response = await request(app)
+      .get('/api/admin/categories')
+      .set('Authorization', 'Bearer token');
+
+    expect(response.status).toBe(403);
+    expect(response.body).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  });
 });

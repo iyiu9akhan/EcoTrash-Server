@@ -14,10 +14,12 @@ import type { ServiceArea } from "../models/service-area.js";
 import { UserProfileModel } from "../models/user-profile.js";
 import {
   booleanQuerySchema,
+  buildSort,
   escapeRegExp,
   objectIdSchema,
   paginationMeta,
   parsePagination,
+  sortOrderSchema,
 } from "../utils/validation.js";
 
 type ServiceAreaLike = ServiceArea & { _id: Types.ObjectId };
@@ -65,6 +67,8 @@ const updateServiceAreaSchema = z
 const listQuerySchema = z.object({
   isActive: booleanQuerySchema.optional(),
   q: z.string().trim().max(120).optional(),
+  sort: z.enum(["name", "code", "isActive", "createdAt", "updatedAt"]).optional(),
+  order: sortOrderSchema,
 });
 
 export function toPublicServiceArea(area: ServiceAreaLike) {
@@ -101,7 +105,7 @@ export function createServiceAreaRouter({
 
     const [areas, total] = await Promise.all([
       ServiceAreaModel.find(query)
-        .sort({ isActive: -1, name: 1, _id: 1 })
+        .sort(buildSort(filters.sort, filters.order, { isActive: -1, name: 1, _id: 1 }))
         .skip(pagination.skip)
         .limit(pagination.limit)
         .lean(),
