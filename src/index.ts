@@ -130,7 +130,12 @@ main().catch((error: unknown) => {
   if (error instanceof EnvValidationError) {
     console.error(error.message);
   } else {
-    console.error('Failed to start EcoTrash-Server:', error);
+    // Only the message is printed: a raw error object can carry connection
+    // strings or request details with credentials.
+    console.error(
+      'Failed to start EcoTrash-Server:',
+      error instanceof Error ? error.message : 'Unknown error',
+    );
   }
   process.exit(1);
 });

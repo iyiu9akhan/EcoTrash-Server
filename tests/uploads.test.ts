@@ -317,4 +317,26 @@ describe('signed upload flow', () => {
     expect(response.status).toBe(409);
     expect(response.body).toMatchObject({ error: { code: 'UPLOAD_ALREADY_COMPLETED' } });
   });
+
+  it('rate limits signature requests per user', async () => {
+    vi.spyOn(UploadIntentModel, 'create').mockImplementation((async (input) => {
+      return new UploadIntentModel(input as Record<string, unknown>);
+    }) as typeof UploadIntentModel.create);
+    const app = createTestApp({
+      user: admin,
+      adminClient: { getImage: vi.fn() },
+    });
+
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 31; attempt += 1) {
+      const response = await request(app)
+        .post('/api/uploads/signature')
+        .set('Authorization', 'Bearer token')
+        .send({ purpose: 'WASTE_CATEGORY_IMAGE', mimeType: 'image/png', sizeBytes: 1024 });
+      statuses.push(response.status);
+    }
+
+    expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true);
+    expect(statuses[30]).toBe(429);
+  });
 });

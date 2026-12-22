@@ -555,4 +555,47 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
     expect(reqDoc.paymentStatus).toBe('PAID');
     expect(reqDoc.status).toBe('PAID');
   });
+
+  it('rate limits session creation per customer', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    setupInMemoryStore(reqDoc);
+
+    const client: SslcommerzClient = {
+      init: vi.fn(async () => ({
+        status: 'SUCCESS',
+        GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+      })),
+      validate: vi.fn(),
+    };
+
+    const app = createTestApp(customer, { config: sslConfig, client });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 21; attempt += 1) {
+      const response = await request(app)
+        .post('/api/payments/sslcommerz/session')
+        .set('Authorization', 'Bearer token')
+        .send({ collectionRequestId: String(reqDoc._id) });
+      statuses.push(response.status);
+    }
+
+    expect(statuses.slice(0, 20).every((status) => status === 201)).toBe(true);
+    expect(statuses[20]).toBe(429);
+  });
+
+  it('rate limits gateway callbacks', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    setupInMemoryStore(reqDoc);
+    const app = createTestApp(customer, { config: sslConfig });
+
+    let lastStatus = 0;
+    for (let attempt = 0; attempt < 121; attempt += 1) {
+      const response = await request(app)
+        .post('/api/payments/sslcommerz/fail')
+        .type('form')
+        .send({});
+      lastStatus = response.status;
+    }
+
+    expect(lastStatus).toBe(429);
+  });
 });

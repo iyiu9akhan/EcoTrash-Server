@@ -1,10 +1,11 @@
 import cors from 'cors';
 import express from 'express';
-import type { Express } from 'express';
+import type { Express, RequestHandler } from 'express';
 import { toNodeHandler } from 'better-auth/node';
 import type { Logger } from 'pino';
 import type { Auth } from './auth/better-auth.js';
 import type { TokenVerifier } from './auth/token-verifier.js';
+import { AppError } from './errors/app-error.js';
 import { createErrorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createRequestLogger } from './middleware/request-logger.js';
 import { UserProfileModel } from './models/user-profile.js';
@@ -17,6 +18,34 @@ import type { SslcommerzIntegration } from './services/sslcommerz.js';
 export interface AuthIntegration {
   auth: Auth;
   verifyToken: TokenVerifier;
+}
+
+/** Better Auth reads the raw stream, so its body cap is enforced before it. */
+export const AUTH_BODY_LIMIT_BYTES = 1024 * 1024;
+
+/**
+ * Rejects oversized Better Auth bodies from their Content-Length before the
+ * auth handler consumes the stream. Requests without a length header are left
+ * to Better Auth.
+ */
+export function enforceAuthBodyLimit(limitBytes = AUTH_BODY_LIMIT_BYTES): RequestHandler {
+  return (req, _res, next) => {
+    const rawLength = req.headers['content-length'];
+    const length = rawLength === undefined ? 0 : Number(rawLength);
+
+    if (Number.isFinite(length) && length > limitBytes) {
+      next(
+        new AppError('Request body is too large', {
+          statusCode: 413,
+          code: 'PAYLOAD_TOO_LARGE',
+          details: { maxBytes: limitBytes },
+        }),
+      );
+      return;
+    }
+
+    next();
+  };
 }
 
 export interface AppOptions {
@@ -55,8 +84,11 @@ export function createApp({
     }),
   );
 
-  // Better Auth needs the raw request stream, so mount it before express.json().
+  // Better Auth needs the raw request stream, so mount it before
+  // express.json(). Content-Length is checked here because the JSON body limit
+  // below cannot apply to a handler that reads the stream itself.
   if (authIntegration) {
+    app.use('/api/auth', enforceAuthBodyLimit());
     app.all('/api/auth/*splat', toNodeHandler(authIntegration.auth));
   }
 

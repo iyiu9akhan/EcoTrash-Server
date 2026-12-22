@@ -404,6 +404,42 @@ describe('collection request cancellation', () => {
   });
 });
 
+describe('write rate limiting', () => {
+  it('returns 429 after the per-user pickup-request budget is exhausted', async () => {
+    const categoryId = new Types.ObjectId();
+    const areaId = new Types.ObjectId();
+    vi.spyOn(ServiceAreaModel, 'findOne').mockReturnValue(
+      leanChain({ _id: areaId, name: 'Central Dhaka', code: 'DOWNTOWN' }) as never,
+    );
+    vi.spyOn(WasteCategoryModel, 'find').mockReturnValue(
+      leanChain([{ _id: categoryId, name: 'Plastic', pricePerKg: 12.5, isActive: true }]) as never,
+    );
+    vi.spyOn(UserProfileModel, 'find').mockReturnValue({
+      select: () => ({ lean: async () => [] }),
+    } as never);
+    vi.spyOn(CollectionRequestModel, 'create').mockImplementation(((
+      data: Record<string, unknown>,
+    ) =>
+      Promise.resolve(
+        new CollectionRequestModel({ ...data, _id: new Types.ObjectId() }),
+      )) as never);
+    vi.spyOn(NotificationModel, 'create').mockResolvedValue([] as never);
+
+    const app = createTestApp(customer);
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 31; attempt += 1) {
+      const response = await request(app)
+        .post('/api/collection-requests')
+        .set('Authorization', 'Bearer token')
+        .send(validCreateBody(categoryId, areaId));
+      statuses.push(response.status);
+    }
+
+    expect(statuses.slice(0, 30).every((status) => status === 201)).toBe(true);
+    expect(statuses[30]).toBe(429);
+  });
+});
+
 describe('payment history', () => {
   it('lists only the authenticated customer payments', async () => {
     const findSpy = vi.spyOn(PaymentModel, 'find').mockReturnValue(leanChain([]) as never);

@@ -1,6 +1,9 @@
+import type { NextFunction, Request, Response } from 'express';
+import { request as httpRequest } from 'node:http';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { createApp } from '../src/app.js';
+import { AUTH_BODY_LIMIT_BYTES, createApp, enforceAuthBodyLimit } from '../src/app.js';
+import type { Auth } from '../src/auth/better-auth.js';
 import { createLogger } from '../src/utils/logger.js';
 
 const FRONTEND_ORIGIN = 'http://localhost:3000';
@@ -73,5 +76,88 @@ describe('error handling', () => {
     expect(response.body).toMatchObject({
       error: { code: 'BAD_REQUEST' },
     });
+  });
+
+  it('rejects oversized Better Auth bodies before they reach the auth handler', () => {
+    const run = (contentLength?: string): unknown => {
+      const req = {
+        headers: contentLength === undefined ? {} : { 'content-length': contentLength },
+      } as unknown as Request;
+      let error: unknown;
+      enforceAuthBodyLimit()(
+        req,
+        {} as Response,
+        ((cause?: unknown) => {
+          error = cause;
+        }) as NextFunction,
+      );
+      return error;
+    };
+
+    expect(run(undefined)).toBeUndefined();
+    expect(run(String(AUTH_BODY_LIMIT_BYTES))).toBeUndefined();
+    expect(run(String(AUTH_BODY_LIMIT_BYTES + 1))).toMatchObject({
+      statusCode: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+  });
+
+  it('answers /api/auth with 413 when the declared body exceeds 1 MB', async () => {
+    const authApp = createApp({
+      frontendOrigin: FRONTEND_ORIGIN,
+      logger: createLogger('silent'),
+      authIntegration: {
+        auth: {} as Auth,
+        verifyToken: async () => null,
+      },
+    });
+    const server = authApp.listen(0);
+
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        throw new Error('Expected an ephemeral TCP port');
+      }
+
+      let pending: ReturnType<typeof httpRequest> | undefined;
+      const response = await new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          pending = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: address.port,
+              path: '/api/auth/sign-in/email',
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'content-length': String(AUTH_BODY_LIMIT_BYTES + 1),
+              },
+            },
+            (res) => {
+              let body = '';
+              res.setEncoding('utf8');
+              res.on('data', (chunk: string) => {
+                body += chunk;
+              });
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+            },
+          );
+          pending.on('error', reject);
+          // Headers plus a partial body: the guard answers from the header and
+          // never waits for the declared payload.
+          pending.write('{}');
+        },
+      );
+
+      expect(response.status).toBe(413);
+      expect(JSON.parse(response.body)).toMatchObject({
+        error: { code: 'PAYLOAD_TOO_LARGE' },
+      });
+      pending?.destroy();
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
   });
 });

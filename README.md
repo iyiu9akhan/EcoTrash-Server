@@ -455,6 +455,10 @@ tests/                     Vitest + Supertest tests
 
 - CORS is restricted to `FRONTEND_ORIGIN` (`http://localhost:3000`) with
   credentials enabled; other browser origins receive no CORS headers.
+- Sensitive writes are rate limited per authenticated user (pickup request
+  creation, payment session creation, upload signing/completion). SSLCommerz
+  callbacks are IP-limited and the assistant keeps its own per-user budget.
+  Better Auth applies its built-in limits to `/api/auth` in production.
 - Request logs are JSON (Pino) with authorization headers, cookies, passwords,
   tokens and the MongoDB URI redacted.
 - `SIGINT`/`SIGTERM` stop accepting connections, close MongoDB and exit; a
