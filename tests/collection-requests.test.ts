@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import type { Auth } from '../src/auth/better-auth.js';
 import { CollectionRequestModel } from '../src/models/collection-request.js';
+import { NotificationModel } from '../src/models/notification.js';
 import { PaymentModel } from '../src/models/payment.js';
 import { ServiceAreaModel } from '../src/models/service-area.js';
 import { UserProfileModel } from '../src/models/user-profile.js';
@@ -100,12 +101,16 @@ describe('collection request creation', () => {
     vi.spyOn(WasteCategoryModel, 'find').mockReturnValue(
       leanChain([{ _id: categoryId, name: 'Plastic', pricePerKg: 12.5, isActive: true }]) as never,
     );
+    vi.spyOn(UserProfileModel, 'find').mockReturnValue({
+      select: () => ({ lean: async () => [] }),
+    } as never);
     const createSpy = vi.spyOn(CollectionRequestModel, 'create').mockImplementation(((
       data: Record<string, unknown>,
     ) =>
       Promise.resolve(
         new CollectionRequestModel({ ...data, _id: new Types.ObjectId() }),
       )) as never);
+    vi.spyOn(NotificationModel, 'create').mockResolvedValue([] as never);
 
     const app = createTestApp(customer);
     const response = await request(app)

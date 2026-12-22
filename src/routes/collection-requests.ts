@@ -4,16 +4,27 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../errors/app-error.js';
 import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
+import { createRateLimit } from '../middleware/rate-limit.js';
 import { CollectionRequestModel } from '../models/collection-request.js';
 import type { CollectionRequest } from '../models/collection-request.js';
+import { NotificationModel } from '../models/notification.js';
 import { PaymentModel } from '../models/payment.js';
 import { RecyclingCenterModel } from '../models/recycling-center.js';
 import { ServiceAreaModel } from '../models/service-area.js';
+import { UserProfileModel } from '../models/user-profile.js';
 import { WasteCategoryModel } from '../models/waste-category.js';
 import type { UploadIntegration } from '../services/cloudinary.js';
 import { resolveCompletedUpload } from '../services/upload-intents.js';
 import { PICKUP_TIME_SLOTS, REQUEST_STATUSES } from '../types/enums.js';
-import { objectIdSchema, paginationMeta, parsePagination } from '../utils/validation.js';
+import {
+  buildSort,
+  escapeRegExp,
+  internationalPhoneSchema,
+  objectIdSchema,
+  paginationMeta,
+  parsePagination,
+  sortOrderSchema,
+} from '../utils/validation.js';
 
 export interface CollectionRequestRouterOptions {
   authDependencies: AuthDependencies;
@@ -38,10 +49,7 @@ const MAX_PREFERRED_DAYS_AHEAD = 90;
 const CANCELLABLE_STATUSES = ['REQUESTED', 'APPROVED', 'SCHEDULED'] as const;
 const OPEN_STATUSES = ['REQUESTED', 'APPROVED', 'SCHEDULED'] as const;
 
-const phoneSchema = z
-  .string()
-  .trim()
-  .regex(/^\+?[1-9]\d{1,14}$/, 'must be a valid international phone number');
+const phoneSchema = internationalPhoneSchema;
 
 const requestItemInputSchema = z
   .object({
@@ -93,6 +101,11 @@ const cancelRequestSchema = z
 
 const listQuerySchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
+  q: z.string().trim().max(120).optional(),
+  sort: z
+    .enum(['createdAt', 'updatedAt', 'preferredDate', 'status', 'estimatedTotal', 'finalAmount'])
+    .optional(),
+  order: sortOrderSchema,
 });
 
 function roundMoney(value: number): number {
@@ -182,6 +195,72 @@ async function createRequestWithNumber(data: Record<string, unknown>) {
   });
 }
 
+interface SubmittedNotification {
+  userId: Types.ObjectId;
+  title: string;
+  message: string;
+}
+
+/**
+ * Stores a confirmation for the customer and one notification per active
+ * ADMIN so new requests surface in the admin bell and notifications page.
+ * Recipients are deduplicated by profile id and every write is best effort:
+ * neither an admin lookup failure nor a notification error can undo an
+ * already submitted request.
+ */
+async function notifyRequestSubmitted(
+  customerId: Types.ObjectId,
+  requestId: Types.ObjectId,
+  label: string,
+): Promise<void> {
+  const entries: SubmittedNotification[] = [
+    {
+      userId: customerId,
+      title: 'Pickup request received',
+      message: `Your pickup request ${label} was submitted. We will review it shortly.`,
+    },
+  ];
+
+  try {
+    const admins = await UserProfileModel.find({ role: 'ADMIN', isActive: true })
+      .select('_id')
+      .lean();
+    const recipients = new Set([String(customerId)]);
+
+    for (const admin of admins) {
+      const adminId = admin._id;
+      if (!adminId || !Types.ObjectId.isValid(adminId)) {
+        continue;
+      }
+      const key = String(adminId);
+      if (recipients.has(key)) {
+        continue;
+      }
+      recipients.add(key);
+      entries.push({
+        userId: adminId,
+        title: 'New pickup request',
+        message: `Pickup request ${label} was submitted and is waiting for review.`,
+      });
+    }
+  } catch {
+    // Admin lookup is best effort; the customer confirmation still proceeds.
+  }
+
+  await Promise.allSettled(
+    entries.map((entry) =>
+      NotificationModel.create({
+        userId: entry.userId,
+        type: 'REQUEST_SUBMITTED',
+        title: entry.title,
+        message: entry.message,
+        collectionRequestId: requestId,
+        isRead: false,
+      }),
+    ),
+  );
+}
+
 export function toPublicCollectionRequest(
   request: CollectionRequestLike,
   extras: {
@@ -204,14 +283,19 @@ export function toPublicCollectionRequest(
     processingStatus: item.processingStatus,
   }));
 
-  const recyclableWeightKg = roundMoney(
-    items.reduce((total, item) => total + (item.recyclableWeightKg ?? 0), 0),
-  );
-  const nonRecyclableWeightKg = roundMoney(
-    items.reduce((total, item) => total + (item.nonRecyclableWeightKg ?? 0), 0),
-  );
+  const recyclableWeightKg =
+    Math.round(
+      items.reduce((total, item) => total + (item.recyclableWeightKg ?? 0), 0) * 1000,
+    ) / 1000;
+  const nonRecyclableWeightKg =
+    Math.round(
+      items.reduce((total, item) => total + (item.nonRecyclableWeightKg ?? 0), 0) * 1000,
+    ) / 1000;
+  const processedCount = items.filter((item) => item.processingStatus === 'PROCESSED').length;
+  const totalCount = items.length;
   const hasRecyclingData =
     request.recyclingCenterId !== undefined ||
+    processedCount > 0 ||
     items.some(
       (item) => item.recyclableWeightKg !== null || item.nonRecyclableWeightKg !== null,
     );
@@ -256,6 +340,8 @@ export function toPublicCollectionRequest(
           recyclingCenterId: request.recyclingCenterId
             ? String(request.recyclingCenterId)
             : null,
+          processedCount,
+          totalCount,
         }
       : null,
     statusHistory,
@@ -310,6 +396,14 @@ export function createCollectionRequestRouter({
 }: CollectionRequestRouterOptions): Router {
   const router = Router();
   const authenticate = requireAuth(authDependencies);
+  // Per-user budget on request creation: each submission writes a document,
+  // allocates a request number and fans out notifications.
+  const createRequestLimit = createRateLimit({
+    windowMs: 60_000,
+    max: 30,
+    code: 'REQUEST_RATE_LIMITED',
+    message: 'Too many pickup requests. Please wait a moment and try again.',
+  });
 
   router.get('/summary', authenticate, async (req, res) => {
     const user = req.user;
@@ -378,15 +472,24 @@ export function createCollectionRequestRouter({
     }
 
     const pagination = parsePagination(req.query);
-    const { status } = listQuerySchema.parse(req.query);
+    const filters = listQuerySchema.parse(req.query);
     const query: Record<string, unknown> = { customerId: user._id };
-    if (status !== undefined) {
-      query['status'] = status;
+    if (filters.status !== undefined) {
+      query['status'] = filters.status;
+    }
+    if (filters.q !== undefined) {
+      // Escaped user input inside a RegExp: never a raw Mongo operator.
+      const pattern = new RegExp(escapeRegExp(filters.q), 'i');
+      query['$or'] = [
+        { requestNumber: pattern },
+        { pickupAddress: pattern },
+        { 'items.categoryName': pattern },
+      ];
     }
 
     const [requests, total] = await Promise.all([
       CollectionRequestModel.find(query)
-        .sort({ createdAt: -1, _id: -1 })
+        .sort(buildSort(filters.sort, filters.order, { createdAt: -1, _id: -1 }))
         .skip(pagination.skip)
         .limit(pagination.limit)
         .lean(),
@@ -401,7 +504,7 @@ export function createCollectionRequestRouter({
     });
   });
 
-  router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res) => {
+  router.post('/', authenticate, createRequestLimit, requireRole('CUSTOMER'), async (req, res) => {
     const user = req.user;
     if (!user) {
       throw new AppError('Authentication required', {
@@ -517,6 +620,13 @@ export function createCollectionRequestRouter({
         { status: 'REQUESTED', changedAt: now, note: 'Pickup request submitted' },
       ],
     });
+
+    // Best effort: a notification failure must never hide a submitted request.
+    await notifyRequestSubmitted(
+      user._id,
+      request._id,
+      request.requestNumber ?? String(request._id),
+    );
 
     res.status(201).json({
       request: toPublicCollectionRequest(

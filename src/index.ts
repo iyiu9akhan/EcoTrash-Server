@@ -11,6 +11,11 @@ import {
   createCloudinaryAdminClient,
   type UploadIntegration,
 } from './services/cloudinary.js';
+import { geminiConfigFromEnv, type GeminiIntegration } from './services/gemini.js';
+import {
+  sslcommerzConfigFromEnv,
+  type SslcommerzIntegration,
+} from './services/sslcommerz.js';
 import { createLogger } from './utils/logger.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -86,6 +91,16 @@ async function main(): Promise<void> {
     };
   }
 
+  const sslcommerzIntegration: SslcommerzIntegration = {
+    config: sslcommerzConfigFromEnv(env),
+  };
+
+  // Server-only Gemini configuration: the key never leaves this process and
+  // the model name always comes from GEMINI_MODEL.
+  const geminiIntegration: GeminiIntegration = {
+    config: geminiConfigFromEnv(env),
+  };
+
   const app = createApp({
     frontendOrigin: env.FRONTEND_ORIGIN,
     logger,
@@ -94,6 +109,8 @@ async function main(): Promise<void> {
       verifyToken: createJwtVerifierFromEnv(env),
     },
     ...(uploadIntegration ? { uploadIntegration } : {}),
+    sslcommerzIntegration,
+    geminiIntegration,
   });
   const server = createServer(app);
 

@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../errors/app-error.js';
 import { requireAuth, type AuthDependencies } from '../middleware/auth.js';
+import { createRateLimit } from '../middleware/rate-limit.js';
 import { CollectionRequestModel } from '../models/collection-request.js';
 import type { CollectionRequestDocument } from '../models/collection-request.js';
 import { UploadIntentModel } from '../models/upload-intent.js';
@@ -358,8 +359,16 @@ export function createUploadRouter({
 }: UploadRouterOptions): Router {
   const router = Router();
   const authenticate = requireAuth(authDependencies);
+  // Signing and completing uploads both touch Cloudinary (completion fetches
+  // asset metadata), so bound them per user.
+  const uploadLimit = createRateLimit({
+    windowMs: 60_000,
+    max: 30,
+    code: 'UPLOAD_RATE_LIMITED',
+    message: 'Too many image uploads. Please wait a moment and try again.',
+  });
 
-  router.post('/signature', authenticate, async (req, res) => {
+  router.post('/signature', authenticate, uploadLimit, async (req, res) => {
     const user = req.user;
     if (!user) {
       throw new AppError('Authentication required', {
@@ -407,7 +416,7 @@ export function createUploadRouter({
     });
   });
 
-  router.post('/complete', authenticate, async (req, res) => {
+  router.post('/complete', authenticate, uploadLimit, async (req, res) => {
     const user = req.user;
     if (!user) {
       throw new AppError('Authentication required', {

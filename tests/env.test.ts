@@ -76,4 +76,39 @@ describe('loadEnv', () => {
       }),
     ).not.toThrow();
   });
+
+  it('keeps SSLCommerz settings optional at startup and parses SSLCOMMERZ_STORE_IS_LIVE', () => {
+    const base = loadEnv({ ...validEnv });
+    expect(base.SSLCOMMERZ_STORE_IS_LIVE).toBe(false);
+    expect(base.SSLCOMMERZ_STORE_ID).toBeUndefined();
+    expect(base.SSLCOMMERZ_SUCCESS_URL).toBeUndefined();
+
+    const sandbox = loadEnv({
+      ...validEnv,
+      SSLCOMMERZ_STORE_ID: 'store_123',
+      SSLCOMMERZ_STORE_PASS: 'pass_123',
+      SSLCOMMERZ_STORE_IS_LIVE: 'false',
+      SSLCOMMERZ_SUCCESS_URL: 'https://tunnel.example/api/payments/sslcommerz/success',
+      SSLCOMMERZ_FAIL_URL: 'https://tunnel.example/api/payments/sslcommerz/fail',
+      SSLCOMMERZ_CANCEL_URL: 'https://tunnel.example/api/payments/sslcommerz/cancel',
+      SSLCOMMERZ_IPN_URL: 'https://tunnel.example/api/payments/sslcommerz/ipn',
+    });
+
+    expect(sandbox.SSLCOMMERZ_STORE_IS_LIVE).toBe(false);
+    expect(sandbox.SSLCOMMERZ_SUCCESS_URL).toBe(
+      'https://tunnel.example/api/payments/sslcommerz/success',
+    );
+  });
+
+  it('requires SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASS together', () => {
+    expect(() =>
+      loadEnv({ ...validEnv, SSLCOMMERZ_STORE_ID: 'store_123' }),
+    ).toThrowError(/SSLCOMMERZ_STORE_PASS/);
+  });
+
+  it('rejects invalid SSLCommerz callback URLs', () => {
+    expect(() =>
+      loadEnv({ ...validEnv, SSLCOMMERZ_IPN_URL: 'not-a-url' }),
+    ).toThrowError(/SSLCOMMERZ_IPN_URL/);
+  });
 });

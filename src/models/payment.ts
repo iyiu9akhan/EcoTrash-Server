@@ -10,6 +10,15 @@ export interface Payment {
   status: PaymentStatus;
   provider?: string;
   providerPaymentId?: string;
+  transactionId?: string;
+  idempotencyKey?: string;
+  sessionKey?: string;
+  gatewayUrl?: string;
+  bankTransactionId?: string;
+  validationId?: string;
+  cardType?: string;
+  validatedAt?: Date;
+  gatewayResponse?: Record<string, unknown>;
   failureReason?: string;
   paidAt?: Date;
   createdAt: Date;
@@ -47,6 +56,15 @@ const paymentSchema = new Schema<Payment>(
     },
     provider: { type: String, trim: true, maxlength: 80 },
     providerPaymentId: { type: String, trim: true, maxlength: 191 },
+    transactionId: { type: String, trim: true, maxlength: 64 },
+    idempotencyKey: { type: String, trim: true, maxlength: 128 },
+    sessionKey: { type: String, trim: true, maxlength: 191 },
+    gatewayUrl: { type: String, trim: true, maxlength: 2048 },
+    bankTransactionId: { type: String, trim: true, maxlength: 191 },
+    validationId: { type: String, trim: true, maxlength: 191 },
+    cardType: { type: String, trim: true, maxlength: 120 },
+    validatedAt: Date,
+    gatewayResponse: { type: Schema.Types.Mixed },
     failureReason: { type: String, trim: true, maxlength: 1000 },
     paidAt: Date,
   },
@@ -69,9 +87,24 @@ paymentSchema.pre('validate', function validatePaymentFields() {
 
 paymentSchema.index({ collectionRequestId: 1, status: 1 });
 paymentSchema.index({ customerId: 1, createdAt: -1 });
+// Monthly revenue analytics only read verified successful payments.
+paymentSchema.index({ status: 1, paidAt: -1 });
 paymentSchema.index(
   { providerPaymentId: 1 },
   { unique: true, partialFilterExpression: { providerPaymentId: { $type: 'string' } } },
+);
+paymentSchema.index(
+  { transactionId: 1 },
+  { unique: true, partialFilterExpression: { transactionId: { $type: 'string' } } },
+);
+paymentSchema.index(
+  { idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+);
+// Guarantees at most one verified PAID payment per collection request.
+paymentSchema.index(
+  { collectionRequestId: 1 },
+  { unique: true, partialFilterExpression: { status: 'PAID' } },
 );
 
 export const PaymentModel: Model<Payment> =

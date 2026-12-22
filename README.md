@@ -37,6 +37,8 @@ Create a local `.env` from `.env.example` and fill in the values:
 | `CLOUDINARY_API_SECRET` | for uploads | -        | Cloudinary API secret (server only)                 |
 | `CLOUDINARY_FOLDER_ROOT` | no | `ecotrash` | Root folder for every signed upload             |
 | `CLOUDINARY_UPLOAD_TTL_SECONDS` | no | `300` | How long an upload authorization stays valid    |
+| `GEMINI_API_KEY` | for the assistant | - | Server-only Gemini API key (never a `NEXT_PUBLIC_*` value) |
+| `GEMINI_MODEL` | for the assistant | - | Gemini model name; never hardcoded in the server |
 
 The three Cloudinary credentials are optional as a group: the server starts
 without them (uploads return `503 UPLOAD_NOT_CONFIGURED`), but setting only one
@@ -85,18 +87,19 @@ require a Bearer JWT and the role listed below.
 | GET | `/api/recycling-centers/active` | public | Active centers |
 | GET | `/api/recycling-centers/:id` | public | One center |
 | POST/PATCH/DELETE | `/api/recycling-centers[/:id]` | ADMIN | Recycling center administration |
-| GET | `/api/collection-requests` | signed in | Own pickup requests only (`status`, `page`, `limit`) |
+| GET | `/api/collection-requests` | signed in | Own pickup requests only (`status`, `q`, `sort`, `order`, `page`, `limit`) |
 | POST | `/api/collection-requests` | CUSTOMER | Submit a pickup request; server computes snapshots and saved price |
 | GET | `/api/collection-requests/summary` | signed in | Own request counts, saved value and paid total |
 | GET | `/api/collection-requests/:id` | owner | One own request with items and status timeline |
 | POST | `/api/collection-requests/:id/cancel` | CUSTOMER owner | Cancel only while REQUESTED, APPROVED or SCHEDULED |
-| GET | `/api/operator/collection-requests` | OPERATOR (own) / ADMIN | Assigned queue (`status`, `sort`, `order`, `page`, `limit`) |
+| GET | `/api/operator/collection-requests` | OPERATOR (own) / ADMIN | Assigned queue (`status`, `q`, `serviceAreaId`, `sort`, `order`, `page`, `limit`) |
 | GET | `/api/operator/collection-requests/summary` | OPERATOR (own) / ADMIN | Assigned counts and BDT totals |
 | GET | `/api/operator/collection-requests/:id` | assigned OPERATOR / ADMIN | One assigned request with customer context |
 | POST | `/api/operator/collection-requests/:id/schedule` | assigned OPERATOR | Confirm the Dhaka date/time and set SCHEDULED |
 | POST | `/api/operator/collection-requests/:id/collect` | assigned OPERATOR | Capture actual kg, proof and notes; calculate the final fee |
-| GET | `/api/payments` | signed in | Own payment history (`status`, `page`, `limit`) |
+| GET | `/api/payments` | signed in | Own payment history (`status`, `q`, `sort`, `order`, `page`, `limit`) |
 | GET | `/api/payments/:id` | owner | One own payment record |
+| GET | `/api/analytics` | signed in | Role-scoped dashboard analytics (`from`, `to` as Dhaka days) |
 | GET | `/api/admin/overview` | ADMIN | Platform metrics: requests by status, operators, catalogue counts |
 | GET | `/api/admin/collection-requests` | ADMIN | All requests (`q`, `status`, `paymentStatus`, `serviceAreaId`, `operatorId`, `sort`, `order`, `page`, `limit`) |
 | GET | `/api/admin/collection-requests/:id` | ADMIN | One request with customer and operator context |
@@ -111,6 +114,10 @@ require a Bearer JWT and the role listed below.
 | DELETE | `/api/admin/operators/:id` | ADMIN | Deactivate an operator |
 | POST | `/api/uploads/signature` | role per use case | Authorize and sign one Cloudinary upload |
 | POST | `/api/uploads/complete` | owner of the intent | Validate the stored asset and attach it |
+| POST | `/api/v1/assistant/chat` (alias `/api/assistant/chat`) | signed in | General recycling assistant; per-user rate limited |
+| GET | `/api/notifications` (alias `/api/v1/notifications`) | signed in | Own notifications (`isRead`, `type`, `page`, `limit`) plus unread count |
+| PATCH | `/api/notifications/read-all` | signed in | Mark every own unread notification read |
+| PATCH | `/api/notifications/:id/read` | owner | Mark one own notification read |
 
 Convenience aliases are mounted for the same routers: `/api/areas` for service
 areas, `/api/centers` for recycling centers, `/api/waste-categories` for
@@ -208,6 +215,75 @@ only and repeat the same ownership filter inside the atomic update.
   not blocked by the planned slot, because an operator can arrive early or
   late. Proof-image signatures require the request to be assigned to the
   authenticating operator (ADMIN excepted).
+
+## Role-scoped analytics
+
+`GET /api/analytics` powers every dashboard with one response built from seven
+MongoDB aggregation pipelines:
+
+| View | Source |
+| ---- | ------ |
+| Total collected waste by category | `items.actualWeightKg` grouped by category |
+| Recyclable vs non-recyclable | `items.recyclableWeightKg` / `items.nonRecyclableWeightKg`, plus the unclassified remainder |
+| Monthly collection stats | actual kg per `collectedAt` month (Asia/Dhaka) |
+| Monthly revenue | `Payment.status = PAID` with a `paidAt` timestamp only |
+| Area-wise collection | actual kg grouped by `serviceAreaId` |
+| Recycling-center performance | recyclable/non-recyclable kg and processed items per center |
+| Request-status distribution | every request grouped by `status` |
+
+Ownership scoping is derived from the authenticated `UserProfile`, never from
+query input: a CUSTOMER is matched on `customerId`, an OPERATOR on `operatorId`
+(and operator revenue joins payments to only those assigned requests), and an
+ADMIN aggregates platform-wide. Waste totals always sum actual collected
+weights - `estimatedWeightKg` is never used. Optional `from`/`to` parameters are
+validated Dhaka calendar days applied to request `createdAt` and payment
+`paidAt`.
+
+## Recycling assistant
+
+`POST /api/v1/assistant/chat` (alias `POST /api/assistant/chat`) is an
+authenticated, per-user rate-limited gateway to Gemini. `GEMINI_API_KEY` and
+`GEMINI_MODEL` are read only on the server: the key travels in the
+`x-goog-api-key` header, never in a URL, prompt, log or browser payload, and the
+model name is never hardcoded. The frontend only ever receives `{ reply }` or a
+safe `{ error: { code, message } }` body.
+
+The body is strict: `{ message: string (1-2000 chars), history?: [{ role:
+"user" | "assistant", content: string }] }` with at most 16 history turns and
+12,000 total characters. The server owns the system instruction, merges
+consecutive turns and rejects a client-supplied `system` role, so the browser
+cannot change the assistant's rules.
+
+The assistant is scoped to general recycling help: waste categories, recycling
+processes, accepted materials, pickup-request steps and waste-reduction tips.
+Its system instruction forbids inventing or claiming access to customer
+records, request statuses, payment data, collection records or database
+statistics, and directs users to the relevant dashboard pages instead. No
+MongoDB records are ever placed in a Gemini prompt. Missing configuration,
+provider timeouts, provider rate limits and upstream failures are mapped to
+`503 ASSISTANT_NOT_CONFIGURED`, `504 ASSISTANT_TIMEOUT`,
+`429 ASSISTANT_RATE_LIMITED` and `502 ASSISTANT_PROVIDER_ERROR` without stack
+traces or secrets.
+
+## In-app notifications
+
+Notifications are MongoDB documents owned by one `UserProfile` (`userId`) and
+are created best-effort across the workflow: request submitted, approved,
+rejected, pickup scheduled, collection captured, payment confirmed and
+recycling completed. The API is strictly owner-scoped from the authenticated
+profile:
+
+- `GET /api/notifications` returns only the caller's records with pagination,
+  an optional `isRead`/`type` filter and the caller's total unread count.
+- `PATCH /api/notifications/:id/read` includes `userId` in the atomic update;
+  another user's id is answered with `404 NOTIFICATION_NOT_FOUND`.
+- `PATCH /api/notifications/read-all` only touches the caller's unread records.
+
+Every notification route is also mounted under `/api/v1/notifications`.
+
+The frontend polls these endpoints over normal HTTP (no WebSockets), shows a
+header bell with an unread badge, a notifications page with filters and empty
+states, and optimistic mark-as-read actions.
 
 ## Authentication and authorization
 
@@ -336,6 +412,7 @@ src/
   middleware/
     auth.ts                requireAuth (DB-backed) and requireRole guards
     error-handler.ts       Centralized error handling and 404 handler
+    rate-limit.ts          Small per-user/IP fixed-window limiter
     request-logger.ts      HTTP request logging (pino-http)
   models/                  Mongoose models and TypeScript domain types
     upload-intent.ts       Server-authorized Cloudinary upload records
@@ -343,8 +420,11 @@ src/
     api.ts                 Mounts the API routers and resource aliases
     admin-overview.ts      ADMIN platform metrics
     admin-collection-requests.ts ADMIN request review, assignment and guarded deletion
+    analytics.ts           Role-scoped dashboard aggregation pipelines
+    assistant.ts           Gemini recycling assistant endpoint and prompt limits
     categories.ts          Waste category catalogue + administration
     collection-requests.ts Customer pickup requests, summary and cancellation
+    notifications.ts       Owner-scoped in-app notification list and read state
     operator-collection-requests.ts Operator queue, schedule and collection capture
     payments.ts            Customer-scoped payment history
     service-areas.ts       Service area (active-area) administration
@@ -355,6 +435,7 @@ src/
     health.ts              Health and readiness endpoints
   services/
     cloudinary.ts          Upload policies, signing, URL and asset validation
+    gemini.ts              Server-only Gemini config, system instruction and REST client
     upload-intents.ts      Resolves client image references to completed uploads
   scripts/
     seed.ts                Idempotent development seed data

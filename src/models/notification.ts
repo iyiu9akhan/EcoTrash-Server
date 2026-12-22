@@ -43,6 +43,7 @@ notificationSchema.pre('validate', function validateReadState() {
 });
 
 notificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ collectionRequestId: 1 });
 
 export const NotificationModel: Model<Notification> =

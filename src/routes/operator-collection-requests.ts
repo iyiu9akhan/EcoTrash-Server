@@ -12,9 +12,10 @@ import { ServiceAreaModel } from '../models/service-area.js';
 import type { UserProfileDocument } from '../models/user-profile.js';
 import type { UploadIntegration } from '../services/cloudinary.js';
 import { resolveCompletedUpload } from '../services/upload-intents.js';
-import { REQUEST_STATUSES } from '../types/enums.js';
+import { PROCESSING_STATUSES, REQUEST_STATUSES } from '../types/enums.js';
 import {
   buildSort,
+  escapeRegExp,
   objectIdSchema,
   paginationMeta,
   parsePagination,
@@ -34,6 +35,7 @@ export interface OperatorCollectionRequestRouterOptions {
 const DHAKA_OFFSET = '+06:00';
 const MAX_SCHEDULE_DAYS_AHEAD = 90;
 const MAX_WEIGHT_KG = 100_000;
+const WEIGHT_SPLIT_EPSILON = 0.001;
 
 /** Capture is allowed once an ADMIN has approved (and possibly scheduled) the pickup. */
 const COLLECTABLE_STATUSES = ['APPROVED', 'SCHEDULED'] as const;
@@ -42,6 +44,8 @@ const ACTIVE_STATUSES = ['APPROVED', 'SCHEDULED', 'COLLECTED', 'AWAITING_PAYMENT
 
 const listQuerySchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
+  q: z.string().trim().max(120).optional(),
+  serviceAreaId: objectIdSchema.optional(),
   sort: z.enum(['createdAt', 'updatedAt', 'scheduledAt', 'preferredDate']).optional(),
   order: sortOrderSchema,
 });
@@ -91,6 +95,34 @@ const collectionSchema = z
     }
   });
 
+const recyclingItemSchema = z
+  .object({
+    categoryId: objectIdSchema,
+    actualWeightKg: z.number().finite().positive().max(MAX_WEIGHT_KG).optional(),
+    recyclableWeightKg: z.number().finite().min(0).max(MAX_WEIGHT_KG),
+    nonRecyclableWeightKg: z.number().finite().min(0).max(MAX_WEIGHT_KG),
+    recyclingCenterId: objectIdSchema.optional(),
+    processingNotes: z.string().trim().max(1000).optional(),
+    processingStatus: z.enum(PROCESSING_STATUSES),
+  })
+  .strict();
+
+const recyclingSchema = z
+  .object({
+    recyclingCenterId: objectIdSchema.optional(),
+    items: z.array(recyclingItemSchema).min(1).max(20),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const categoryIds = value.items.map((item) => item.categoryId);
+    if (new Set(categoryIds).size !== categoryIds.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items'],
+        message: 'Each waste category can only appear once',
+      });
+    }
+  });
 function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -190,6 +222,11 @@ function operatorExtras(request: CollectionRequestLike) {
     operatorAssignedAt: request.operatorAssignedAt ?? null,
     canSchedule: request.status === SCHEDULABLE_STATUS,
     canCollect: (COLLECTABLE_STATUSES as readonly string[]).includes(request.status),
+    canProcessRecycling: request.status === 'PAID' && request.paymentStatus === 'PAID',
+    canComplete:
+      request.status === 'PAID' &&
+      request.paymentStatus === 'PAID' &&
+      request.items.every((item) => item.processingStatus === 'PROCESSED'),
   };
 }
 
@@ -351,6 +388,20 @@ export function createOperatorCollectionRequestRouter({
     const query: Record<string, unknown> = ownershipFilter(user);
     if (filters.status !== undefined) {
       query['status'] = filters.status;
+    }
+    if (filters.serviceAreaId !== undefined) {
+      query['serviceAreaId'] = toObjectId(filters.serviceAreaId);
+    }
+    if (filters.q !== undefined) {
+      const pattern = new RegExp(escapeRegExp(filters.q), 'i');
+      query['$or'] = [
+        { requestNumber: pattern },
+        { pickupAddress: pattern },
+        { contactPhone: pattern },
+        { 'customerSnapshot.name': pattern },
+        { 'customerSnapshot.email': pattern },
+        { 'customerSnapshot.phone': pattern },
+      ];
     }
 
     const [requests, total] = await Promise.all([
@@ -632,6 +683,281 @@ export function createOperatorCollectionRequestRouter({
     });
 
     res.status(200).json({ request: await serializeOne(collected) });
+  });
+
+  /**
+   * Records per-category recycling weights, optional active recycling center,
+   * processing notes, and processingStatus (PENDING | PROCESSED).
+   * Strictly gated to verified PAID requests.
+   */
+  router.patch('/:requestId/recycling', ...operatorOnly, async (req, res) => {
+    const user = req.user;
+    if (!user) {
+      throw new AppError('Authentication required', {
+        statusCode: 401,
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    const input = recyclingSchema.parse(req.body);
+
+    const request = await CollectionRequestModel.findOne({
+      _id: toObjectId(requestId),
+      operatorId: user._id,
+    });
+
+    if (!request) {
+      throw new AppError('Collection request not found', {
+        statusCode: 404,
+        code: 'COLLECTION_REQUEST_NOT_FOUND',
+      });
+    }
+
+    if (request.paymentStatus !== 'PAID') {
+      throw new AppError('Recycling processing is only allowed after payment is PAID', {
+        statusCode: 409,
+        code: 'PAYMENT_REQUIRED',
+        details: { paymentStatus: request.paymentStatus, status: request.status },
+      });
+    }
+
+    if (request.status !== 'PAID') {
+      throw new AppError(
+        `Recycling records cannot be updated from status ${request.status}`,
+        {
+          statusCode: 409,
+          code: 'INVALID_REQUEST_STATUS',
+          details: { status: request.status },
+        },
+      );
+    }
+
+    const itemByCategory = new Map(
+      request.items.map((item) => [String(item.categoryId), item]),
+    );
+
+    if (input.items.some((item) => !itemByCategory.has(item.categoryId))) {
+      throw new AppError('Recycling items must match categories on this request', {
+        statusCode: 400,
+        code: 'ITEM_MISMATCH',
+      });
+    }
+
+    // Validate any newly selected recycling centers are active.
+    const selectedCenterIds = [
+      ...new Set(
+        [
+          input.recyclingCenterId,
+          ...input.items.map((item) => item.recyclingCenterId),
+        ].filter((id): id is string => id !== undefined),
+      ),
+    ];
+
+    if (selectedCenterIds.length > 0) {
+      const centers = await RecyclingCenterModel.find({
+        _id: { $in: selectedCenterIds.map(toObjectId) },
+      })
+        .select('isActive')
+        .lean();
+
+      const centerById = new Map(centers.map((c) => [String(c._id), c]));
+      for (const centerId of selectedCenterIds) {
+        const center = centerById.get(centerId);
+        if (!center) {
+          throw new AppError('Recycling center not found', {
+            statusCode: 404,
+            code: 'RECYCLING_CENTER_NOT_FOUND',
+            details: { recyclingCenterId: centerId },
+          });
+        }
+        if (!center.isActive) {
+          throw new AppError('Cannot assign an inactive recycling center', {
+            statusCode: 409,
+            code: 'INACTIVE_RECYCLING_CENTER',
+            details: { recyclingCenterId: centerId },
+          });
+        }
+      }
+    }
+
+    const setFields: Record<string, unknown> = {};
+    if (input.recyclingCenterId !== undefined) {
+      setFields['recyclingCenterId'] = toObjectId(input.recyclingCenterId);
+    }
+
+    const arrayFilters: Record<string, unknown>[] = [];
+
+    input.items.forEach((itemInput, index) => {
+      const existingItem = itemByCategory.get(itemInput.categoryId)!;
+      const actualWeight = roundWeight(
+        itemInput.actualWeightKg ?? existingItem.actualWeightKg ?? 0,
+      );
+      const recyclable = roundWeight(itemInput.recyclableWeightKg);
+      const nonRecyclable = roundWeight(itemInput.nonRecyclableWeightKg);
+
+      if (actualWeight <= 0) {
+        throw new AppError(
+          `Actual collected weight must be greater than zero for ${existingItem.categoryName}`,
+          {
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            details: { categoryId: itemInput.categoryId },
+          },
+        );
+      }
+
+      if (Math.abs(recyclable + nonRecyclable - actualWeight) > WEIGHT_SPLIT_EPSILON) {
+        throw new AppError(
+          `Recyclable (${recyclable} kg) plus non-recyclable (${nonRecyclable} kg) must equal actual collected weight (${actualWeight} kg) for ${existingItem.categoryName}`,
+          {
+            statusCode: 400,
+            code: 'WEIGHT_SPLIT_MISMATCH',
+            details: {
+              categoryId: itemInput.categoryId,
+              actualWeightKg: actualWeight,
+              recyclableWeightKg: recyclable,
+              nonRecyclableWeightKg: nonRecyclable,
+            },
+          },
+        );
+      }
+
+      const effectiveCenterId = itemInput.recyclingCenterId ?? input.recyclingCenterId;
+      const prefix = `items.$[item${index}]`;
+      if (itemInput.actualWeightKg !== undefined) {
+        setFields[`${prefix}.actualWeightKg`] = actualWeight;
+      }
+      setFields[`${prefix}.recyclableWeightKg`] = recyclable;
+      setFields[`${prefix}.nonRecyclableWeightKg`] = nonRecyclable;
+      setFields[`${prefix}.processingStatus`] = itemInput.processingStatus;
+
+      if (effectiveCenterId !== undefined) {
+        setFields[`${prefix}.recyclingCenterId`] = toObjectId(effectiveCenterId);
+      }
+      if (itemInput.processingNotes !== undefined) {
+        setFields[`${prefix}.processingNotes`] = itemInput.processingNotes;
+      }
+
+      arrayFilters.push({ [`item${index}.categoryId`]: existingItem.categoryId });
+    });
+
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      {
+        _id: toObjectId(requestId),
+        operatorId: user._id,
+        status: 'PAID',
+        paymentStatus: 'PAID',
+      },
+      { $set: setFields },
+      { returnDocument: 'after', runValidators: true, arrayFilters },
+    ).lean();
+
+    if (!updated) {
+      throw new AppError('The request changed while saving recycling records; reload and try again', {
+        statusCode: 409,
+        code: 'REQUEST_CONFLICT',
+      });
+    }
+
+    res.status(200).json({ request: await serializeOne(updated as unknown as CollectionRequestLike) });
+  });
+
+  /**
+   * Completes a PAID request once every item/category is marked PROCESSED.
+   * Atomically transitions status to COMPLETED and notifies the customer.
+   */
+  router.post('/:requestId/complete', ...operatorOnly, async (req, res) => {
+    const user = req.user;
+    if (!user) {
+      throw new AppError('Authentication required', {
+        statusCode: 401,
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    const existing = await CollectionRequestModel.findOne({
+      _id: toObjectId(requestId),
+      operatorId: user._id,
+    });
+
+    if (!existing) {
+      throw new AppError('Collection request not found', {
+        statusCode: 404,
+        code: 'COLLECTION_REQUEST_NOT_FOUND',
+      });
+    }
+
+    if (existing.paymentStatus !== 'PAID') {
+      throw new AppError('Cannot complete an unpaid collection request', {
+        statusCode: 409,
+        code: 'PAYMENT_REQUIRED',
+        details: { paymentStatus: existing.paymentStatus, status: existing.status },
+      });
+    }
+
+    if (existing.status !== 'PAID') {
+      throw new AppError(`This request cannot be completed from status ${existing.status}`, {
+        statusCode: 409,
+        code: 'INVALID_REQUEST_STATUS',
+        details: { status: existing.status },
+      });
+    }
+
+    const unprocessed = existing.items.filter((item) => item.processingStatus !== 'PROCESSED');
+    if (unprocessed.length > 0) {
+      throw new AppError(
+        'Every waste category must be marked PROCESSED before completing the request',
+        {
+          statusCode: 409,
+          code: 'ITEMS_NOT_PROCESSED',
+          details: {
+            pendingCategories: unprocessed.map((item) => String(item.categoryId)),
+          },
+        },
+      );
+    }
+
+    const now = new Date();
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      {
+        _id: toObjectId(requestId),
+        operatorId: user._id,
+        status: 'PAID',
+        paymentStatus: 'PAID',
+        items: { $not: { $elemMatch: { processingStatus: { $ne: 'PROCESSED' } } } },
+      },
+      {
+        $set: { status: 'COMPLETED' },
+        $push: {
+          statusHistory: {
+            status: 'COMPLETED',
+            changedAt: now,
+            note: 'Recycling processing completed by operator',
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      throw new AppError('The request could not be completed due to a concurrent update', {
+        statusCode: 409,
+        code: 'REQUEST_CONFLICT',
+      });
+    }
+
+    const completed = updated as unknown as CollectionRequestLike;
+    await queueNotification({
+      userId: completed.customerId,
+      type: 'REQUEST_COMPLETED',
+      title: 'Pickup and recycling completed',
+      message: `Your request ${requestLabel(completed)} has been processed and marked COMPLETED.`,
+      collectionRequestId: completed._id,
+    });
+
+    res.status(200).json({ request: await serializeOne(completed) });
   });
 
   return router;

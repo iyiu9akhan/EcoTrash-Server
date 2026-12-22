@@ -2,10 +2,15 @@ import { Router } from 'express';
 import type { Auth } from '../auth/better-auth.js';
 import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
 import type { UploadIntegration } from '../services/cloudinary.js';
+import type { GeminiIntegration } from '../services/gemini.js';
+import type { SslcommerzIntegration } from '../services/sslcommerz.js';
 import { createAdminCollectionRequestRouter } from './admin-collection-requests.js';
 import { createAdminOverviewRouter } from './admin-overview.js';
+import { createAnalyticsRouter } from './analytics.js';
+import { createAssistantRouter } from './assistant.js';
 import { createCategoryRouter } from './categories.js';
 import { createCollectionRequestRouter } from './collection-requests.js';
+import { createNotificationRouter } from './notifications.js';
 import { createOperatorCollectionRequestRouter } from './operator-collection-requests.js';
 import { createOperatorRouter } from './operators.js';
 import { createPaymentRouter } from './payments.js';
@@ -20,13 +25,19 @@ export type { PublicUser } from '../utils/users.js';
 export interface ApiRouterOptions {
   auth: Auth;
   authDependencies: AuthDependencies;
+  frontendOrigin?: string;
   uploadIntegration?: UploadIntegration;
+  sslcommerzIntegration?: SslcommerzIntegration;
+  geminiIntegration?: GeminiIntegration;
 }
 
 export function createApiRouter({
   auth,
   authDependencies,
+  frontendOrigin,
   uploadIntegration,
+  sslcommerzIntegration,
+  geminiIntegration,
 }: ApiRouterOptions): Router {
   const router = Router();
 
@@ -36,6 +47,7 @@ export function createApiRouter({
   });
   const operatorRouter = createOperatorRouter({ auth, authDependencies });
   const adminOverviewRouter = createAdminOverviewRouter({ authDependencies });
+  const analyticsRouter = createAnalyticsRouter({ authDependencies });
   const adminCollectionRequestRouter = createAdminCollectionRequestRouter({
     authDependencies,
   });
@@ -53,11 +65,20 @@ export function createApiRouter({
     authDependencies,
     ...(uploadIntegration ? { uploadIntegration } : {}),
   });
-  const paymentRouter = createPaymentRouter({ authDependencies });
+  const paymentRouter = createPaymentRouter({
+    authDependencies,
+    ...(frontendOrigin !== undefined ? { frontendOrigin } : {}),
+    ...(sslcommerzIntegration ? { sslcommerzIntegration } : {}),
+  });
   const uploadRouter = createUploadRouter({
     authDependencies,
     ...(uploadIntegration ? { uploadIntegration } : {}),
   });
+  const assistantRouter = createAssistantRouter({
+    authDependencies,
+    ...(geminiIntegration ? { geminiIntegration } : {}),
+  });
+  const notificationRouter = createNotificationRouter({ authDependencies });
 
   // Reads are public; every write below carries requireAuth + requireRole.
   // Aliases keep the resource names used by different clients consistent.
@@ -71,6 +92,8 @@ export function createApiRouter({
   router.use('/admin/operators', operatorRouter);
   router.use('/admin/collection-requests', adminCollectionRequestRouter);
   router.use('/admin', adminOverviewRouter);
+  // One role-scoped analytics surface for every dashboard.
+  router.use('/analytics', analyticsRouter);
 
   router.use('/categories', categoryRouter);
   router.use('/waste-categories', categoryRouter);
@@ -90,6 +113,12 @@ export function createApiRouter({
   router.use('/collection-requests', collectionRequestRouter);
   router.use('/operator/collection-requests', operatorCollectionRequestRouter);
   router.use('/payments', paymentRouter);
+  router.use('/notifications', notificationRouter);
+  router.use('/v1/notifications', notificationRouter);
+  // The Phase 14 contract names /api/v1/assistant/chat; the unversioned path
+  // stays as a convenience alias for the rest of the API's style.
+  router.use('/v1/assistant', assistantRouter);
+  router.use('/assistant', assistantRouter);
 
   router.use('/uploads', uploadRouter);
   router.use('/admin/uploads', ...adminAliasOnly, uploadRouter);

@@ -25,6 +25,38 @@ function httpOrigin(field: string) {
     .transform((value) => new URL(value).origin);
 }
 
+function httpUrl(field: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, `${field} is required`)
+    .refine((value) => {
+      try {
+        const url = new URL(value);
+        return url.protocol === 'http:' || url.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, `${field} must be a valid http(s) URL`)
+    .transform((value) => new URL(value).toString());
+}
+
+const booleanStringSchema = z.preprocess((value) => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') {
+      return true;
+    }
+    if (normalized === 'false') {
+      return false;
+    }
+  }
+  return value;
+}, z.boolean());
+
 const mongodbUriSchema = z
   .string()
   .trim()
@@ -71,6 +103,24 @@ export const envSchema = z
       .regex(/^[a-z0-9][a-z0-9_/-]*$/i, 'must be a Cloudinary folder path')
       .default('ecotrash'),
     CLOUDINARY_UPLOAD_TTL_SECONDS: z.coerce.number().int().min(30).max(3_600).default(300),
+
+    // SSLCommerz payment gateway. Optional at startup so unrelated routes,
+    // builds, and tests work before tunnel URLs are configured; validated
+    // lazily at payment-session creation and callback validation time.
+    SSLCOMMERZ_STORE_ID: z.string().trim().min(1).max(120).optional(),
+    SSLCOMMERZ_STORE_PASS: z.string().trim().min(1).max(200).optional(),
+    SSLCOMMERZ_STORE_IS_LIVE: booleanStringSchema.default(false),
+    SSLCOMMERZ_SUCCESS_URL: httpUrl('SSLCOMMERZ_SUCCESS_URL').optional(),
+    SSLCOMMERZ_FAIL_URL: httpUrl('SSLCOMMERZ_FAIL_URL').optional(),
+    SSLCOMMERZ_CANCEL_URL: httpUrl('SSLCOMMERZ_CANCEL_URL').optional(),
+    SSLCOMMERZ_IPN_URL: httpUrl('SSLCOMMERZ_IPN_URL').optional(),
+
+    // Gemini recycling assistant. Server-only secrets: never mirror these as
+    // NEXT_PUBLIC_* variables. Both are optional at startup so unrelated
+    // routes, builds and tests work; the assistant reports "not configured"
+    // until they are set.
+    GEMINI_API_KEY: z.string().trim().min(1).max(300).optional(),
+    GEMINI_MODEL: z.string().trim().min(1).max(120).optional(),
   })
   .superRefine((value, ctx) => {
     const hasClientId = value.GOOGLE_CLIENT_ID !== undefined;
@@ -105,6 +155,16 @@ export const envSchema = z
           });
         }
       }
+    }
+
+    const hasSslStoreId = value.SSLCOMMERZ_STORE_ID !== undefined;
+    const hasSslStorePass = value.SSLCOMMERZ_STORE_PASS !== undefined;
+    if (hasSslStoreId !== hasSslStorePass) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [hasSslStoreId ? 'SSLCOMMERZ_STORE_PASS' : 'SSLCOMMERZ_STORE_ID'],
+        message: 'SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASS must be set together',
+      });
     }
   });
 

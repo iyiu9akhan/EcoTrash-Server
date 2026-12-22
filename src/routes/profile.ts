@@ -7,16 +7,14 @@ import type { UploadIntegration } from '../services/cloudinary.js';
 import { resolveCompletedUpload } from '../services/upload-intents.js';
 import type { UploadPurpose } from '../types/enums.js';
 import { toPublicUser } from '../utils/users.js';
+import { internationalPhoneSchema } from '../utils/validation.js';
 
 export interface ProfileRouterOptions {
   authDependencies: AuthDependencies;
   uploadIntegration?: UploadIntegration;
 }
 
-const phoneSchema = z
-  .string()
-  .trim()
-  .regex(/^\+?[1-9]\d{1,14}$/, 'must be a valid international phone number');
+const phoneSchema = internationalPhoneSchema;
 
 const updateProfileSchema = z
   .object({

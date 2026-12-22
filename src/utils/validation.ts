@@ -72,3 +72,30 @@ export function buildSort(
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/**
+ * Normalizes Bangladeshi local/prefix-less phone numbers (`01XXXXXXXXX` or
+ * `8801XXXXXXXXX`) to E.164 (`+8801XXXXXXXXX`). Leaves other inputs stripped of
+ * common formatting separators so international E.164 numbers still validate.
+ */
+export function normalizeBangladeshPhone(value: string): string {
+  const stripped = value.trim().replace(/[\s\-()]/g, '');
+  if (!stripped) {
+    return '';
+  }
+  if (/^01\d{9}$/.test(stripped)) {
+    return `+880${stripped.slice(1)}`;
+  }
+  if (/^8801\d{9}$/.test(stripped)) {
+    return `+${stripped}`;
+  }
+  return stripped;
+}
+
+export const internationalPhoneSchema = z
+  .string()
+  .transform(normalizeBangladeshPhone)
+  .refine(
+    (value) => /^\+?[1-9]\d{1,14}$/.test(value),
+    'must be a valid international phone number (e.g. +8801700000000 or 01700000000)',
+  );

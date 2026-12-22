@@ -11,6 +11,8 @@ import { UserProfileModel } from './models/user-profile.js';
 import { createApiRouter } from './routes/api.js';
 import { healthRouter } from './routes/health.js';
 import type { UploadIntegration } from './services/cloudinary.js';
+import type { GeminiIntegration } from './services/gemini.js';
+import type { SslcommerzIntegration } from './services/sslcommerz.js';
 
 export interface AuthIntegration {
   auth: Auth;
@@ -22,6 +24,8 @@ export interface AppOptions {
   logger: Logger;
   authIntegration?: AuthIntegration;
   uploadIntegration?: UploadIntegration;
+  sslcommerzIntegration?: SslcommerzIntegration;
+  geminiIntegration?: GeminiIntegration;
 }
 
 export function createApp({
@@ -29,6 +33,8 @@ export function createApp({
   logger,
   authIntegration,
   uploadIntegration,
+  sslcommerzIntegration,
+  geminiIntegration,
 }: AppOptions): Express {
   const app = express();
 
@@ -55,6 +61,7 @@ export function createApp({
   }
 
   app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
   app.use(healthRouter);
 
@@ -67,7 +74,10 @@ export function createApp({
           verifyToken: authIntegration.verifyToken,
           findUserProfile: async (authUserId) => UserProfileModel.findOne({ authUserId }),
         },
+        frontendOrigin,
         ...(uploadIntegration ? { uploadIntegration } : {}),
+        ...(sslcommerzIntegration ? { sslcommerzIntegration } : {}),
+        ...(geminiIntegration ? { geminiIntegration } : {}),
       }),
     );
   }
