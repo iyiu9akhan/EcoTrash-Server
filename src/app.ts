@@ -1,3 +1,4 @@
+/// <reference path="./types/express.d.ts" />
 import cors from 'cors';
 import express from 'express';
 import type { Express, RequestHandler } from 'express';

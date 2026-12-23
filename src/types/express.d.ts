@@ -1,3 +1,4 @@
+import 'express';
 import type { AuthContext } from './auth.js';
 import type { UserProfileDocument } from '../models/user-profile.js';
 

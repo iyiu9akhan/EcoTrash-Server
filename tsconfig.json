@@ -5,6 +5,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "types": ["node"],
+    "typeRoots": ["./node_modules/@types"],
     "noEmit": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -21,5 +22,5 @@
     "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "vitest.config.ts"]
+  "include": ["src", "src/types/**/*.d.ts", "tests", "vitest.config.ts"]
 }

@@ -29,3 +29,5 @@ Desktop.ini
 # Editors / IDEs
 .idea/
 .vscode/
+
+.vercel
