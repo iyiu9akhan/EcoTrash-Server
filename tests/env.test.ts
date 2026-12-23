@@ -54,10 +54,40 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...validEnv, PORT: '70000' })).toThrowError(/PORT/);
   });
 
+  it('requires https origins in production', () => {
+    expect(() => loadEnv({ ...validEnv, NODE_ENV: 'production' })).toThrowError(
+      /FRONTEND_ORIGIN/,
+    );
+
+    expect(() =>
+      loadEnv({
+        ...validEnv,
+        NODE_ENV: 'production',
+        FRONTEND_ORIGIN: 'https://ecotrash-client.vercel.app',
+      }),
+    ).toThrowError(/BETTER_AUTH_URL/);
+
+    expect(() =>
+      loadEnv({
+        ...validEnv,
+        NODE_ENV: 'production',
+        FRONTEND_ORIGIN: 'https://ecotrash-client.vercel.app',
+        BETTER_AUTH_URL: 'https://ecotrash-server.vercel.app',
+      }),
+    ).not.toThrow();
+  });
+
   it('trusts no proxy in development but one hop in production by default', () => {
     expect(resolveTrustProxy(loadEnv({ ...validEnv }))).toBe(false);
     expect(
-      resolveTrustProxy(loadEnv({ ...validEnv, NODE_ENV: 'production' })),
+      resolveTrustProxy(
+        loadEnv({
+          ...validEnv,
+          NODE_ENV: 'production',
+          FRONTEND_ORIGIN: 'https://ecotrash-client.vercel.app',
+          BETTER_AUTH_URL: 'https://ecotrash-server.vercel.app',
+        }),
+      ),
     ).toBe(1);
   });
 
@@ -73,7 +103,13 @@ describe('loadEnv', () => {
 
     expect(
       resolveTrustProxy(
-        loadEnv({ ...validEnv, NODE_ENV: 'production', TRUST_PROXY: 'false' }),
+        loadEnv({
+          ...validEnv,
+          NODE_ENV: 'production',
+          FRONTEND_ORIGIN: 'https://ecotrash-client.vercel.app',
+          BETTER_AUTH_URL: 'https://ecotrash-server.vercel.app',
+          TRUST_PROXY: 'false',
+        }),
       ),
     ).toBe(false);
   });

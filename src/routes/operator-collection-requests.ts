@@ -37,6 +37,26 @@ const MAX_SCHEDULE_DAYS_AHEAD = 90;
 const MAX_WEIGHT_KG = 100_000;
 const WEIGHT_SPLIT_EPSILON = 0.001;
 
+/**
+ * Billing guardrails: a captured weight may exceed the customer's estimate
+ * generously, but not without bound. The allowance is the larger of ten times
+ * the estimate or the estimate plus 25 kg, so small items still have room for
+ * normal estimation error while a mistyped or inflated weight cannot silently
+ * become an unbounded final bill.
+ */
+export const MAX_ACTUAL_TO_ESTIMATED_MULTIPLIER = 10;
+export const MIN_ACTUAL_WEIGHT_ALLOWANCE_KG = 25;
+
+export function maxActualWeightKg(estimatedWeightKg: number): number {
+  return Math.min(
+    MAX_WEIGHT_KG,
+    Math.max(
+      estimatedWeightKg * MAX_ACTUAL_TO_ESTIMATED_MULTIPLIER,
+      estimatedWeightKg + MIN_ACTUAL_WEIGHT_ALLOWANCE_KG,
+    ),
+  );
+}
+
 /** Capture is allowed once an ADMIN has approved (and possibly scheduled) the pickup. */
 const COLLECTABLE_STATUSES = ['APPROVED', 'SCHEDULED'] as const;
 const SCHEDULABLE_STATUS = 'APPROVED';
@@ -578,6 +598,26 @@ export function createOperatorCollectionRequestRouter({
           details: { categoryId: item.categoryId },
         });
       }
+
+      const requestItem = itemByCategory.get(item.categoryId);
+      const estimatedWeightKg = requestItem?.estimatedWeightKg ?? 0;
+      const maxAllowedWeightKg = maxActualWeightKg(estimatedWeightKg);
+      if (weight > maxAllowedWeightKg && request.weightOverride === undefined) {
+        throw new AppError(
+          `Actual weight for ${requestItem?.categoryName ?? 'this material'} (${weight} kg) is far above the customer's estimate (${estimatedWeightKg} kg). An administrator must approve a weight override before this can be billed.`,
+          {
+            statusCode: 422,
+            code: 'WEIGHT_OUT_OF_BOUNDS',
+            details: {
+              categoryId: item.categoryId,
+              estimatedWeightKg,
+              actualWeightKg: weight,
+              maxAllowedWeightKg,
+            },
+          },
+        );
+      }
+
       weights.set(item.categoryId, weight);
     }
 
@@ -644,7 +684,9 @@ export function createOperatorCollectionRequestRouter({
             {
               status: 'COLLECTED',
               changedAt: collectedAt,
-              note: 'Collection captured by operator',
+              note: request.weightOverride
+                ? `Collection captured by operator (weight override: ${request.weightOverride.reason.slice(0, 200)})`
+                : 'Collection captured by operator',
             },
             {
               status: 'AWAITING_PAYMENT',

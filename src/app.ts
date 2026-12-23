@@ -2,6 +2,7 @@
 import cors from 'cors';
 import express from 'express';
 import type { Express, RequestHandler } from 'express';
+import helmet from 'helmet';
 import { toNodeHandler } from 'better-auth/node';
 import type { Logger } from 'pino';
 import type { Auth } from './auth/better-auth.js';
@@ -26,12 +27,29 @@ export interface AuthIntegration {
 export const AUTH_BODY_LIMIT_BYTES = 1024 * 1024;
 
 /**
- * Rejects oversized Better Auth bodies from their Content-Length before the
- * auth handler consumes the stream. Requests without a length header are left
- * to Better Auth.
+ * Rejects oversized Better Auth bodies before the auth handler consumes the
+ * stream.
+ *
+ * Express cannot apply its own body limit here because Better Auth reads the
+ * raw request stream. Content-Length is checked up front, and chunked
+ * (Transfer-Encoding) bodies are refused outright: Node guarantees that a
+ * declared Content-Length frames the body exactly, so a client cannot smuggle
+ * extra bytes past the header check, and the chunked encoding that would allow
+ * an unbounded body is not accepted on auth routes.
  */
 export function enforceAuthBodyLimit(limitBytes = AUTH_BODY_LIMIT_BYTES): RequestHandler {
   return (req, _res, next) => {
+    if (req.headers['transfer-encoding'] !== undefined) {
+      next(
+        new AppError('Chunked request bodies are not accepted', {
+          statusCode: 411,
+          code: 'LENGTH_REQUIRED',
+          details: { maxBytes: limitBytes },
+        }),
+      );
+      return;
+    }
+
     const rawLength = req.headers['content-length'];
     const length = rawLength === undefined ? 0 : Number(rawLength);
 
@@ -49,6 +67,18 @@ export function enforceAuthBodyLimit(limitBytes = AUTH_BODY_LIMIT_BYTES): Reques
     next();
   };
 }
+
+/**
+ * The JWT mint endpoint is a GET that returns a bearer token in its body.
+ * It must never be stored by a browser, proxy or CDN cache.
+ */
+export const noStoreAuthToken: RequestHandler = (req, res, next) => {
+  if (req.path === '/token') {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+};
 
 export interface AppOptions {
   frontendOrigin: string;
@@ -88,6 +118,11 @@ export function createApp({
 
   app.use(createRequestLogger(logger));
 
+  // The API is consumed cross-origin by the frontend, so CORP is relaxed while
+  // the rest of helmet's defaults (nosniff, frame denial, referrer policy, ...)
+  // stay enabled.
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+
   app.use(
     cors({
       origin: (requestOrigin, callback) => {
@@ -106,6 +141,7 @@ export function createApp({
   // below cannot apply to a handler that reads the stream itself.
   if (authIntegration) {
     app.use('/api/auth', enforceAuthBodyLimit());
+    app.use('/api/auth', noStoreAuthToken);
     app.all('/api/auth/*splat', toNodeHandler(authIntegration.auth));
   }
 

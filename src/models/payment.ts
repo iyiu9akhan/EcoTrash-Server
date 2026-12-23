@@ -20,6 +20,10 @@ export interface Payment {
   validatedAt?: Date;
   gatewayResponse?: Record<string, unknown>;
   failureReason?: string;
+  /** Audit trail of the latest gateway callback, even when it changed nothing. */
+  lastCallbackOutcome?: string;
+  lastCallbackReason?: string;
+  lastCallbackAt?: Date;
   paidAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -66,6 +70,9 @@ const paymentSchema = new Schema<Payment>(
     validatedAt: Date,
     gatewayResponse: { type: Schema.Types.Mixed },
     failureReason: { type: String, trim: true, maxlength: 1000 },
+    lastCallbackOutcome: { type: String, trim: true, maxlength: 32 },
+    lastCallbackReason: { type: String, trim: true, maxlength: 1000 },
+    lastCallbackAt: Date,
     paidAt: Date,
   },
   { timestamps: true, collection: 'payments' },

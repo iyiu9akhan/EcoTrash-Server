@@ -401,6 +401,7 @@ export function createCollectionRequestRouter({
   const createRequestLimit = createRateLimit({
     windowMs: 60_000,
     max: 30,
+    scope: 'collection-create',
     code: 'REQUEST_RATE_LIMITED',
     message: 'Too many pickup requests. Please wait a moment and try again.',
   });

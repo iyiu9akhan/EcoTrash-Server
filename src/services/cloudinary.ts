@@ -352,6 +352,12 @@ interface CloudinaryAdminResource {
 export interface CloudinaryAdminClient {
   /** Looks up the stored asset by public id. Returns null when it does not exist. */
   getImage(publicId: string): Promise<CloudinaryAssetMetadata | null>;
+  /**
+   * Removes an asset the server refused to attach (for example an oversized
+   * file that was uploaded before its metadata could be validated), so a
+   * rejected upload cannot be used to fill the account's storage.
+   */
+  deleteImage?(publicId: string): Promise<void>;
 }
 
 /** Everything the HTTP layer needs to run the signed upload flow. */
@@ -445,6 +451,35 @@ export function createCloudinaryAdminClient(
         resourceType: resource.resource_type,
         type: resource.type,
       };
+    },
+
+    async deleteImage(publicId) {
+      const params = new URLSearchParams();
+      params.append('public_ids[]', publicId);
+
+      let response: Response;
+      try {
+        response = await fetchImpl(
+          `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+            config.cloudName,
+          )}/resources/image/upload?${params.toString()}`,
+          { method: 'DELETE', headers: { Authorization: authorization } },
+        );
+      } catch (error) {
+        throw new AppError('Cloudinary could not remove the rejected asset', {
+          statusCode: 502,
+          code: 'UPLOAD_CLEANUP_FAILED',
+          cause: error,
+        });
+      }
+
+      if (!response.ok) {
+        throw new AppError('Cloudinary could not remove the rejected asset', {
+          statusCode: 502,
+          code: 'UPLOAD_CLEANUP_FAILED',
+          details: { status: response.status },
+        });
+      }
     },
   };
 }

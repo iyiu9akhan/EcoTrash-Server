@@ -65,18 +65,31 @@ const listQuerySchema = z.object({
   order: sortOrderSchema,
 });
 
-export function toPublicCategory(category: CategoryLike) {
+/**
+ * Unauthenticated catalogue reads get the minimal customer-facing shape.
+ * Admin-only mounts (`/api/admin/categories`) additionally receive internal
+ * fields such as the Cloudinary public id used by the management screens.
+ */
+export function toPublicCategory(
+  category: CategoryLike,
+  options: { includeAdminFields?: boolean } = {},
+) {
   return {
     id: String(category._id),
     name: category.name,
     description: category.description ?? null,
     image: category.image,
-    imagePublicId: category.imagePublicId ?? null,
     pricePerKg: category.pricePerKg,
     isActive: category.isActive,
+    ...(options.includeAdminFields ? { imagePublicId: category.imagePublicId ?? null } : {}),
     createdAt: category.createdAt,
     updatedAt: category.updatedAt,
   };
+}
+
+/** ADMIN mounts run requireRole first, so req.user is present only there. */
+function isAdminRequest(req: { user?: { role: string } }): boolean {
+  return req.user?.role === 'ADMIN';
 }
 
 /**
@@ -140,11 +153,14 @@ export function createCategoryRouter({
   const adminOnly = [authenticate, requireRole('ADMIN')] as const;
 
   router.get('/', async (req, res) => {
+    const admin = isAdminRequest(req);
     const pagination = parsePagination(req.query);
     const filters = listQuerySchema.parse(req.query);
-    const query: Record<string, unknown> = {};
+    // Anonymous callers only ever see active catalogue entries; the ADMIN
+    // alias keeps the full management view (including inactive rows).
+    const query: Record<string, unknown> = admin ? {} : { isActive: true };
 
-    if (filters.isActive !== undefined) {
+    if (admin && filters.isActive !== undefined) {
       query['isActive'] = filters.isActive;
     }
     if (filters.q !== undefined) {
@@ -161,7 +177,9 @@ export function createCategoryRouter({
     ]);
 
     res.status(200).json({
-      categories: categories.map((category) => toPublicCategory(category as CategoryLike)),
+      categories: categories.map((category) =>
+        toPublicCategory(category as CategoryLike, { includeAdminFields: admin }),
+      ),
       pagination: paginationMeta(pagination, total),
     });
   });
@@ -177,8 +195,12 @@ export function createCategoryRouter({
   });
 
   router.get('/:categoryId', async (req, res) => {
+    const admin = isAdminRequest(req);
     const categoryId = objectIdSchema.parse(req.params['categoryId']);
-    const category = await WasteCategoryModel.findById(categoryId).lean();
+    const category = await WasteCategoryModel.findOne({
+      _id: categoryId,
+      ...(admin ? {} : { isActive: true }),
+    }).lean();
 
     if (!category) {
       throw new AppError('Waste category not found', {
@@ -187,7 +209,9 @@ export function createCategoryRouter({
       });
     }
 
-    res.status(200).json({ category: toPublicCategory(category as CategoryLike) });
+    res.status(200).json({
+      category: toPublicCategory(category as CategoryLike, { includeAdminFields: admin }),
+    });
   });
 
   router.post('/', ...adminOnly, async (req, res) => {
@@ -211,7 +235,9 @@ export function createCategoryRouter({
       ...(image.imagePublicId !== undefined ? { imagePublicId: image.imagePublicId } : {}),
     });
 
-    res.status(201).json({ category: toPublicCategory(category as CategoryLike) });
+    res.status(201).json({
+      category: toPublicCategory(category as CategoryLike, { includeAdminFields: true }),
+    });
   });
 
   router.patch('/:categoryId', ...adminOnly, async (req, res) => {
@@ -249,7 +275,9 @@ export function createCategoryRouter({
       });
     }
 
-    res.status(200).json({ category: toPublicCategory(category as CategoryLike) });
+    res.status(200).json({
+      category: toPublicCategory(category as CategoryLike, { includeAdminFields: true }),
+    });
   });
 
   router.delete('/:categoryId', ...adminOnly, async (req, res) => {

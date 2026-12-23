@@ -84,21 +84,38 @@ const listQuerySchema = z.object({
   order: sortOrderSchema,
 });
 
-export function toPublicRecyclingCenter(center: RecyclingCenterLike) {
+/**
+ * Anonymous catalogue reads get only publicly useful center data. Contact
+ * details and capacity are internal operational data and are returned only on
+ * the ADMIN-only mounts.
+ */
+export function toPublicRecyclingCenter(
+  center: RecyclingCenterLike,
+  options: { includeInternalFields?: boolean } = {},
+) {
   return {
     id: String(center._id),
     name: center.name,
     code: center.code,
     serviceAreaId: String(center.serviceAreaId),
     address: center.address,
-    contactPhone: center.contactPhone ?? null,
-    contactEmail: center.contactEmail ?? null,
-    capacityKgPerDay: center.capacityKgPerDay ?? null,
     acceptedCategoryIds: center.acceptedCategoryIds.map((id) => String(id)),
     isActive: center.isActive,
+    ...(options.includeInternalFields
+      ? {
+          contactPhone: center.contactPhone ?? null,
+          contactEmail: center.contactEmail ?? null,
+          capacityKgPerDay: center.capacityKgPerDay ?? null,
+        }
+      : {}),
     createdAt: center.createdAt,
     updatedAt: center.updatedAt,
   };
+}
+
+/** ADMIN mounts run requireRole first, so req.user is present only there. */
+function isAdminRequest(req: { user?: { role: string } }): boolean {
+  return req.user?.role === 'ADMIN';
 }
 
 async function assertServiceAreaExists(serviceAreaId: string): Promise<void> {
@@ -136,9 +153,12 @@ export function createRecyclingCenterRouter({
   const adminOnly = [authenticate, requireRole('ADMIN')] as const;
 
   router.get('/', async (req, res) => {
+    const admin = isAdminRequest(req);
     const pagination = parsePagination(req.query);
     const filters = listQuerySchema.parse(req.query);
-    const query: Record<string, unknown> = {};
+    // Anonymous callers only see active centers; the ADMIN alias keeps the
+    // management view with inactive rows and the isActive filter.
+    const query: Record<string, unknown> = admin ? {} : { isActive: true };
 
     if (filters.serviceAreaId !== undefined) {
       query['serviceAreaId'] = toObjectId(filters.serviceAreaId);
@@ -146,7 +166,7 @@ export function createRecyclingCenterRouter({
     if (filters.categoryId !== undefined) {
       query['acceptedCategoryIds'] = toObjectId(filters.categoryId);
     }
-    if (filters.isActive !== undefined) {
+    if (admin && filters.isActive !== undefined) {
       query['isActive'] = filters.isActive;
     }
     if (filters.q !== undefined) {
@@ -164,7 +184,11 @@ export function createRecyclingCenterRouter({
     ]);
 
     res.status(200).json({
-      recyclingCenters: centers.map((center) => toPublicRecyclingCenter(center as RecyclingCenterLike)),
+      recyclingCenters: centers.map((center) =>
+        toPublicRecyclingCenter(center as RecyclingCenterLike, {
+          includeInternalFields: admin,
+        }),
+      ),
       pagination: paginationMeta(pagination, total),
     });
   });
@@ -180,8 +204,12 @@ export function createRecyclingCenterRouter({
   });
 
   router.get('/:centerId', async (req, res) => {
+    const admin = isAdminRequest(req);
     const centerId = objectIdSchema.parse(req.params['centerId']);
-    const center = await RecyclingCenterModel.findById(centerId).lean();
+    const center = await RecyclingCenterModel.findOne({
+      _id: centerId,
+      ...(admin ? {} : { isActive: true }),
+    }).lean();
 
     if (!center) {
       throw new AppError('Recycling center not found', {
@@ -190,7 +218,11 @@ export function createRecyclingCenterRouter({
       });
     }
 
-    res.status(200).json({ recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike) });
+    res.status(200).json({
+      recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike, {
+        includeInternalFields: admin,
+      }),
+    });
   });
 
   router.post('/', ...adminOnly, async (req, res) => {
@@ -214,7 +246,11 @@ export function createRecyclingCenterRouter({
         : {}),
     });
 
-    res.status(201).json({ recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike) });
+    res.status(201).json({
+      recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike, {
+        includeInternalFields: true,
+      }),
+    });
   });
 
   router.patch('/:centerId', ...adminOnly, async (req, res) => {
@@ -267,7 +303,11 @@ export function createRecyclingCenterRouter({
       });
     }
 
-    res.status(200).json({ recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike) });
+    res.status(200).json({
+      recyclingCenter: toPublicRecyclingCenter(center as RecyclingCenterLike, {
+        includeInternalFields: true,
+      }),
+    });
   });
 
   router.delete('/:centerId', ...adminOnly, async (req, res) => {

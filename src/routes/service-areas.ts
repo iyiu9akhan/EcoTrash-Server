@@ -83,6 +83,11 @@ export function toPublicServiceArea(area: ServiceAreaLike) {
   };
 }
 
+/** ADMIN mounts run requireRole first, so req.user is present only there. */
+function isAdminRequest(req: { user?: { role: string } }): boolean {
+  return req.user?.role === 'ADMIN';
+}
+
 export function createServiceAreaRouter({
   authDependencies,
 }: ServiceAreaRouterOptions): Router {
@@ -91,11 +96,14 @@ export function createServiceAreaRouter({
   const adminOnly = [authenticate, requireRole("ADMIN")] as const;
 
   router.get("/", async (req, res) => {
+    const admin = isAdminRequest(req);
     const pagination = parsePagination(req.query);
     const filters = listQuerySchema.parse(req.query);
-    const query: Record<string, unknown> = {};
+    // Anonymous callers only see active areas; the ADMIN alias keeps the
+    // management view with inactive rows and the isActive filter.
+    const query: Record<string, unknown> = admin ? {} : { isActive: true };
 
-    if (filters.isActive !== undefined) {
+    if (admin && filters.isActive !== undefined) {
       query["isActive"] = filters.isActive;
     }
     if (filters.q !== undefined) {
@@ -135,8 +143,12 @@ export function createServiceAreaRouter({
   });
 
   router.get("/:areaId", async (req, res) => {
+    const admin = isAdminRequest(req);
     const areaId = objectIdSchema.parse(req.params["areaId"]);
-    const area = await ServiceAreaModel.findById(areaId).lean();
+    const area = await ServiceAreaModel.findOne({
+      _id: areaId,
+      ...(admin ? {} : { isActive: true }),
+    }).lean();
 
     if (!area) {
       throw new AppError("Service area not found", {

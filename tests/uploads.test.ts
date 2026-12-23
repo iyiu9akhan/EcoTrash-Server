@@ -252,6 +252,31 @@ describe('signed upload flow', () => {
     expect(claimSpy).not.toHaveBeenCalled();
   });
 
+  it('removes an uploaded asset that fails validation', async () => {
+    const intent = createIntent();
+    const deleteImage = vi.fn(async () => undefined);
+    vi.spyOn(UploadIntentModel, 'findOne').mockResolvedValue(intent);
+
+    const app = createTestApp({
+      user: admin,
+      adminClient: {
+        getImage: vi.fn(async () =>
+          validMetadata('ecotrash/waste-categories/attacker/asset-1'),
+        ),
+        deleteImage,
+      },
+    });
+
+    const response = await request(app)
+      .post('/api/uploads/complete')
+      .set('Authorization', 'Bearer token')
+      .send({ publicId: intent.publicId });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ error: { code: 'UPLOAD_ASSET_MISMATCH' } });
+    expect(deleteImage).toHaveBeenCalledWith(intent.publicId);
+  });
+
   it('rejects expired and already completed authorizations', async () => {
     const expired = createIntent({ expiresAt: new Date(Date.now() - 1_000) });
     vi.spyOn(UploadIntentModel, 'findOne').mockResolvedValueOnce(expired);
@@ -328,7 +353,7 @@ describe('signed upload flow', () => {
     });
 
     const statuses: number[] = [];
-    for (let attempt = 0; attempt < 31; attempt += 1) {
+    for (let attempt = 0; attempt < 21; attempt += 1) {
       const response = await request(app)
         .post('/api/uploads/signature')
         .set('Authorization', 'Bearer token')
@@ -336,7 +361,7 @@ describe('signed upload flow', () => {
       statuses.push(response.status);
     }
 
-    expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true);
-    expect(statuses[30]).toBe(429);
+    expect(statuses.slice(0, 20).every((status) => status === 200)).toBe(true);
+    expect(statuses[20]).toBe(429);
   });
 });

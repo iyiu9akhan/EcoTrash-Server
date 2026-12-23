@@ -106,6 +106,9 @@ export const envSchema = z
     LOG_LEVEL: logLevelSchema.default('info'),
     // Reverse-proxy hops trusted for req.ip (rate limiting, request logs).
     TRUST_PROXY: trustProxySchema,
+    // Where custom rate-limit buckets live. "mongo" shares them across every
+    // serverless instance; "memory" is per-process and only suitable locally.
+    RATE_LIMIT_STORE: z.enum(['memory', 'mongo']).default('memory'),
 
     // Better Auth
     BETTER_AUTH_SECRET: z
@@ -156,6 +159,21 @@ export const envSchema = z
     GEMINI_MODEL: z.string().trim().min(1).max(120).optional(),
   })
   .superRefine((value, ctx) => {
+    // The deployed frontend and API are HTTPS-only. Refusing plain HTTP in
+    // production protects both the CORS origin and Better Auth's base URL
+    // (cookies are only sent Secure over HTTPS).
+    if (value.NODE_ENV === 'production') {
+      for (const field of ['FRONTEND_ORIGIN', 'BETTER_AUTH_URL'] as const) {
+        if (!value[field].startsWith('https://')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: `${field} must use https in production`,
+          });
+        }
+      }
+    }
+
     const hasClientId = value.GOOGLE_CLIENT_ID !== undefined;
     const hasClientSecret = value.GOOGLE_CLIENT_SECRET !== undefined;
 
@@ -199,6 +217,7 @@ export const envSchema = z
         message: 'SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASS must be set together',
       });
     }
+
   });
 
 export type Env = z.infer<typeof envSchema>;

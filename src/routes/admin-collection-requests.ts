@@ -61,6 +61,12 @@ const rejectSchema = z
   })
   .strict();
 
+const weightOverrideSchema = z
+  .object({
+    reason: z.string().trim().min(10, 'Provide a reason of at least 10 characters').max(500),
+  })
+  .strict();
+
 interface OperatorSummary {
   id: string;
   phone: string | null;
@@ -122,6 +128,13 @@ function adminExtras(request: CollectionRequestLike, operator: OperatorSummary |
     rejectedAt: request.rejectedAt ?? null,
     rejectionReason: request.rejectionReason ?? null,
     operatorAssignedAt: request.operatorAssignedAt ?? null,
+    weightOverride: request.weightOverride
+      ? {
+          approvedBy: String(request.weightOverride.approvedBy),
+          approvedAt: request.weightOverride.approvedAt,
+          reason: request.weightOverride.reason,
+        }
+      : null,
   };
 }
 
@@ -561,6 +574,130 @@ export function createAdminCollectionRequestRouter({
     await queueNotifications(entries);
 
     res.status(200).json({ request: await serializeOne(reassigned) });
+  });
+
+  /**
+   * Approves a one-off override of the actual-vs-estimated weight guardrail
+   * while the request is still awaiting collection. The operator capture
+   * records the reason in the status history, so an unusually high final bill
+   * always keeps an audit trail.
+   */
+  router.post('/:requestId/weight-override', ...adminOnly, async (req, res) => {
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    const { reason } = weightOverrideSchema.parse(req.body);
+    const admin = req.user;
+
+    if (!admin) {
+      throw new AppError('Authentication required', {
+        statusCode: 401,
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const id = toObjectId(requestId);
+    const current = await CollectionRequestModel.findById(id).select('status').lean();
+
+    if (!current) {
+      throw new AppError('Collection request not found', {
+        statusCode: 404,
+        code: 'REQUEST_NOT_FOUND',
+      });
+    }
+
+    if (!(ASSIGNABLE_STATUSES as readonly string[]).includes(current.status)) {
+      throw new AppError(`A weight override cannot be approved from status ${current.status}`, {
+        statusCode: 409,
+        code: 'INVALID_REQUEST_STATUS',
+        details: { status: current.status },
+      });
+    }
+
+    const now = new Date();
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      { _id: id, status: current.status },
+      {
+        $set: {
+          weightOverride: { approvedBy: admin._id, approvedAt: now, reason },
+        },
+        $push: {
+          statusHistory: {
+            status: current.status,
+            changedAt: now,
+            note: `Weight override approved: ${reason}`.slice(0, 500),
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      throw new AppError(
+        'The request changed while approving the weight override; reload and try again',
+        { statusCode: 409, code: 'REQUEST_CONFLICT' },
+      );
+    }
+
+    res.status(200).json({
+      request: await serializeOne(updated as unknown as CollectionRequestLike),
+    });
+  });
+
+  /** Revokes a weight override before collection starts. */
+  router.delete('/:requestId/weight-override', ...adminOnly, async (req, res) => {
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    const id = toObjectId(requestId);
+    const current = await CollectionRequestModel.findById(id)
+      .select('status weightOverride')
+      .lean();
+
+    if (!current) {
+      throw new AppError('Collection request not found', {
+        statusCode: 404,
+        code: 'REQUEST_NOT_FOUND',
+      });
+    }
+
+    if (current.weightOverride === undefined) {
+      throw new AppError('This request has no weight override', {
+        statusCode: 404,
+        code: 'WEIGHT_OVERRIDE_NOT_FOUND',
+      });
+    }
+
+    if (!(ASSIGNABLE_STATUSES as readonly string[]).includes(current.status)) {
+      throw new AppError(`A weight override cannot be revoked from status ${current.status}`, {
+        statusCode: 409,
+        code: 'INVALID_REQUEST_STATUS',
+        details: { status: current.status },
+      });
+    }
+
+    const now = new Date();
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      { _id: id, status: current.status, weightOverride: { $exists: true } },
+      {
+        $unset: { weightOverride: 1 },
+        $push: {
+          statusHistory: {
+            status: current.status,
+            changedAt: now,
+            note: 'Weight override revoked by an administrator',
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      throw new AppError(
+        'The request changed while revoking the weight override; reload and try again',
+        { statusCode: 409, code: 'REQUEST_CONFLICT' },
+      );
+    }
+
+    res.status(200).json({
+      request: await serializeOne(updated as unknown as CollectionRequestLike),
+    });
   });
 
   /**

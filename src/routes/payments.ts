@@ -43,6 +43,7 @@ interface RequestRef {
 
 const AMOUNT_EPSILON = 0.01;
 const VALID_GATEWAY_STATUSES = new Set(['VALID', 'VALIDATED']);
+const CALLBACK_REASON_MAX_LENGTH = 1_000;
 
 const listQuerySchema = z.object({
   status: z.enum(PAYMENT_STATUSES).optional(),
@@ -232,6 +233,36 @@ async function markAttemptFailed(
   );
 }
 
+function boundedCallbackReason(value: string | undefined, fallback: string): string {
+  const reason = value !== undefined && value.length > 0 ? value : fallback;
+  return reason.slice(0, CALLBACK_REASON_MAX_LENGTH);
+}
+
+/**
+ * Records what a gateway callback claimed without touching the financial
+ * state. Callback bodies are unauthenticated and client-controllable, so they
+ * are stored as bounded audit data only; a payment changes state exclusively
+ * after server-side SSLCommerz validation.
+ */
+async function recordCallbackAudit(
+  paymentId: Types.ObjectId,
+  outcome: string,
+  reason: string,
+  gatewayResponse?: Record<string, unknown>,
+): Promise<void> {
+  await PaymentModel.findOneAndUpdate(
+    { _id: paymentId },
+    {
+      $set: {
+        lastCallbackOutcome: outcome.slice(0, 32),
+        lastCallbackReason: reason.slice(0, CALLBACK_REASON_MAX_LENGTH),
+        lastCallbackAt: new Date(),
+        ...(gatewayResponse !== undefined ? { gatewayResponse } : {}),
+      },
+    },
+  );
+}
+
 function verifyValidationPayload(
   payment: PaymentLike,
   payload: CallbackPayload,
@@ -289,6 +320,7 @@ export function createPaymentRouter({
   const sessionLimit = createRateLimit({
     windowMs: 60_000,
     max: 20,
+    scope: 'payment-session',
     code: 'PAYMENT_RATE_LIMITED',
     message: 'Too many payment attempts. Please wait a moment and try again.',
   });
@@ -297,6 +329,7 @@ export function createPaymentRouter({
   const callbackLimit = createRateLimit({
     windowMs: 60_000,
     max: 120,
+    scope: 'payment-callback',
     code: 'PAYMENT_RATE_LIMITED',
     message: 'Too many payment callbacks. Please wait a moment and try again.',
   });
@@ -623,19 +656,13 @@ export function createPaymentRouter({
       };
     }
 
-    if (payment.status === 'FAILED') {
-      return {
-        ok: false,
-        statusCode: 409,
-        outcome: 'failed',
-        payment,
-        reason: payment.failureReason ?? 'Payment attempt has already failed',
-      };
-    }
+    // A payment that was failed earlier (for example by a stale, unverified
+    // fail/cancel callback) is NOT terminal: a callback that passes the
+    // server-side SSLCommerz validation below reconciles it to PAID.
 
     if (payload.value_a !== undefined && payload.value_a !== String(payment.collectionRequestId)) {
       const reason = 'Collection request reference mismatch in callback payload';
-      await markAttemptFailed(payment, reason);
+      await recordCallbackAudit(payment._id, 'payload_mismatch', reason);
       return { ok: false, statusCode: 422, outcome: 'failed', payment, reason };
     }
 
@@ -643,7 +670,7 @@ export function createPaymentRouter({
       const payloadAmount = Number(payload.amount);
       if (!Number.isFinite(payloadAmount) || Math.abs(payloadAmount - payment.amount) >= AMOUNT_EPSILON) {
         const reason = 'Payment amount mismatch in callback payload';
-        await markAttemptFailed(payment, reason);
+        await recordCallbackAudit(payment._id, 'payload_mismatch', reason);
         return { ok: false, statusCode: 422, outcome: 'failed', payment, reason };
       }
     }
@@ -651,7 +678,7 @@ export function createPaymentRouter({
     const payloadCurrency = (payload.currency ?? payload.currency_type ?? '').toUpperCase();
     if (payloadCurrency && payloadCurrency !== payment.currency) {
       const reason = `Currency mismatch in callback payload (expected ${payment.currency})`;
-      await markAttemptFailed(payment, reason);
+      await recordCallbackAudit(payment._id, 'payload_mismatch', reason);
       return { ok: false, statusCode: 422, outcome: 'failed', payment, reason };
     }
 
@@ -661,8 +688,10 @@ export function createPaymentRouter({
       _id: { $ne: payment._id },
     }).lean();
     if (existingPaid) {
+      // Never hide a potential double charge by failing this attempt: keep it
+      // pending and leave an audit trail for manual reconciliation.
       const reason = 'Collection request has already been paid by another transaction';
-      await markAttemptFailed(payment, reason);
+      await recordCallbackAudit(payment._id, 'duplicate_paid_request', reason);
       return { ok: false, statusCode: 409, outcome: 'failed', payment, reason };
     }
 
@@ -687,7 +716,12 @@ export function createPaymentRouter({
       credentials.storeId,
     );
     if (verificationError) {
-      await markAttemptFailed(payment, verificationError, sanitizeGatewayResponse(validation));
+      await recordCallbackAudit(
+        payment._id,
+        'validation_failed',
+        verificationError,
+        sanitizeGatewayResponse(validation),
+      );
       return {
         ok: false,
         statusCode: 422,
@@ -703,8 +737,11 @@ export function createPaymentRouter({
 
     let finalizedPayment: PaymentLike | null = null;
     try {
+      // PENDING or an earlier FAILED attempt may be reconciled: the gateway
+      // has just confirmed this exact transaction as valid and paid. The
+      // unique partial index still guarantees at most one PAID row per request.
       finalizedPayment = (await PaymentModel.findOneAndUpdate(
-        { _id: payment._id, status: 'PENDING' },
+        { _id: payment._id, status: { $in: ['PENDING', 'FAILED'] } },
         {
           $set: {
             status: 'PAID',
@@ -712,6 +749,9 @@ export function createPaymentRouter({
             validatedAt: now,
             validationId: valId,
             providerPaymentId: valId,
+            lastCallbackOutcome: 'success',
+            lastCallbackReason: 'Payment validated by SSLCommerz',
+            lastCallbackAt: now,
             ...(bankTranId ? { bankTransactionId: bankTranId } : {}),
             ...(cardType ? { cardType } : {}),
             gatewayResponse: sanitizeGatewayResponse(validation),
@@ -723,7 +763,7 @@ export function createPaymentRouter({
     } catch (error) {
       if (isDuplicateKeyError(error)) {
         const reason = 'Duplicate paid transaction for this collection request';
-        await markAttemptFailed(payment, reason);
+        await recordCallbackAudit(payment._id, 'duplicate_paid_transaction', reason);
         return { ok: false, statusCode: 409, outcome: 'failed', payment, reason };
       }
       throw error;
@@ -808,7 +848,7 @@ export function createPaymentRouter({
       outcome === 'cancelled'
         ? 'Payment cancelled by customer'
         : 'Payment failed at SSLCommerz gateway';
-    const failureReason = payload.error || defaultReason;
+    const failureReason = boundedCallbackReason(payload.error, defaultReason);
 
     if (!tranId) {
       return { statusCode: 400, outcome, reason: failureReason };
@@ -819,9 +859,19 @@ export function createPaymentRouter({
       return { statusCode: 404, outcome, tranId, reason: failureReason };
     }
 
-    if (payment.status === 'PENDING') {
-      await markAttemptFailed(payment as PaymentLike, failureReason);
-    }
+    // These callbacks are unauthenticated and unsigned, so they never change
+    // the payment state: a PAID payment must not be downgraded, and a PENDING
+    // one must stay reconcilable by a later validated success/IPN callback.
+    // The claimed reason is stored as bounded audit data instead.
+    await recordCallbackAudit(
+      payment._id,
+      payment.status === 'PAID'
+        ? 'late_fail_after_paid'
+        : outcome === 'cancelled'
+          ? 'gateway_cancelled'
+          : 'gateway_failed',
+      failureReason,
+    );
 
     return {
       statusCode: 200,

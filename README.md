@@ -78,6 +78,8 @@ The project root for the Vercel project is `EcoTrash-Server/`.
 - Configure the variables from `.env.example` in the Vercel project settings.
   Set `BETTER_AUTH_URL` and `JWT_ISSUER` to the deployed HTTPS URL and
   `FRONTEND_ORIGIN` to the deployed frontend origin.
+- Set `RATE_LIMIT_STORE=mongo` on multi-instance deployments so custom
+  rate-limit buckets are shared across serverless instances.
 
 ## Endpoints
 
@@ -91,19 +93,19 @@ require a Bearer JWT and the role listed below.
 | ALL | `/api/auth/*` | public | Better Auth (sign-up, sign-in, Google callback, token, JWKS) |
 | GET | `/api/me`, `/api/profile` | signed in | Current profile |
 | PATCH | `/api/me`, `/api/profile` | signed in | Update phone and/or validated profile image |
-| GET | `/api/categories` | public | Paginated categories (`isActive`, `q`, `page`, `limit`) |
+| GET | `/api/categories` | public | Active categories only, minimal projection (`q`, `page`, `limit`) |
 | GET | `/api/categories/active` | public | Active categories only |
-| GET | `/api/categories/:id` | public | One category |
+| GET | `/api/categories/:id` | public | One active category |
 | POST | `/api/categories` | ADMIN | Create a category (validated image required) |
 | PATCH | `/api/categories/:id` | ADMIN | Update a category |
 | DELETE | `/api/categories/:id` | ADMIN | Delete an unreferenced category |
-| GET | `/api/service-areas` | public | Paginated service areas (`isActive`, `q`) |
+| GET | `/api/service-areas` | public | Active service areas only (`q`, `page`, `limit`) |
 | GET | `/api/service-areas/active` | public | Active, selectable areas |
-| GET | `/api/service-areas/:id` | public | One service area |
+| GET | `/api/service-areas/:id` | public | One active service area |
 | POST/PATCH/DELETE | `/api/service-areas[/:id]` | ADMIN | Service area administration |
-| GET | `/api/recycling-centers` | public | Paginated centers (`serviceAreaId`, `categoryId`, `isActive`, `q`) |
+| GET | `/api/recycling-centers` | public | Active centers, minimal projection (`serviceAreaId`, `categoryId`, `q`) |
 | GET | `/api/recycling-centers/active` | public | Active centers |
-| GET | `/api/recycling-centers/:id` | public | One center |
+| GET | `/api/recycling-centers/:id` | public | One active center |
 | POST/PATCH/DELETE | `/api/recycling-centers[/:id]` | ADMIN | Recycling center administration |
 | GET | `/api/collection-requests` | signed in | Own pickup requests only (`status`, `q`, `sort`, `order`, `page`, `limit`) |
 | POST | `/api/collection-requests` | CUSTOMER | Submit a pickup request; server computes snapshots and saved price |
@@ -117,6 +119,9 @@ require a Bearer JWT and the role listed below.
 | POST | `/api/operator/collection-requests/:id/collect` | assigned OPERATOR | Capture actual kg, proof and notes; calculate the final fee |
 | GET | `/api/payments` | signed in | Own payment history (`status`, `q`, `sort`, `order`, `page`, `limit`) |
 | GET | `/api/payments/:id` | owner | One own payment record |
+| POST | `/api/payments/sslcommerz/session` | CUSTOMER owner | Create a gateway session; the amount always comes from the request |
+| POST | `/api/payments/sslcommerz/{success,ipn}` | gateway callback | Validate with SSLCommerz and finalize PAID (idempotent) |
+| POST | `/api/payments/sslcommerz/{fail,cancel}` | gateway callback | Audit-only; never downgrades a payment |
 | GET | `/api/analytics` | signed in | Role-scoped dashboard analytics (`from`, `to` as Dhaka days) |
 | GET | `/api/admin/overview` | ADMIN | Platform metrics: requests by status, operators, catalogue counts |
 | GET | `/api/admin/collection-requests` | ADMIN | All requests (`q`, `status`, `paymentStatus`, `serviceAreaId`, `operatorId`, `sort`, `order`, `page`, `limit`) |
@@ -124,6 +129,7 @@ require a Bearer JWT and the role listed below.
 | POST | `/api/admin/collection-requests/:id/approve` | ADMIN | Assign an ACTIVE operator and set APPROVED |
 | POST | `/api/admin/collection-requests/:id/reject` | ADMIN | Reject with a required reason |
 | POST | `/api/admin/collection-requests/:id/reassign` | ADMIN | Reassign to another ACTIVE operator before collection |
+| POST/DELETE | `/api/admin/collection-requests/:id/weight-override` | ADMIN | Approve or revoke a collection weight guardrail override |
 | DELETE | `/api/admin/collection-requests/:id` | ADMIN | Delete only when there is no collection or payment history |
 | GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments, `q`, `sort`) |
 | GET | `/api/admin/operators/:id` | ADMIN | One operator |
@@ -187,6 +193,14 @@ name a folder or public id chosen by the client. Resource endpoints accept an
 image only as a validated upload public id (or an exact URL previously stored
 by such an upload), never as an arbitrary remote URL.
 
+The signature allows the client to upload bytes directly, so the size limit is
+double-checked against Cloudinary's stored metadata at completion; an asset
+that fails validation is best-effort deleted. Two Cloudinary-side settings are
+still required: configure the upload preset/account with the same JPEG/PNG/
+WebP allowlist and a maximum file size, and schedule cleanup of abandoned
+`<root>/<purpose>/<owner>/` assets (an upload can be performed without ever
+being completed).
+
 ## Customer pickup requests
 
 `POST /api/collection-requests` accepts only customer-owned intent: items (an
@@ -229,6 +243,12 @@ only and repeat the same ownership filter inside the atomic update.
   `finalAmount`, records `collectedAt`, appends `COLLECTED` and then
   `AWAITING_PAYMENT` to the timeline, and notifies the customer that payment is
   due. The operator can never type or override the fee.
+- **Weight guardrail**: a captured weight may exceed the customer's estimate by
+  at most the larger of 10x or +25 kg per material. Beyond that the API returns
+  `422 WEIGHT_OUT_OF_BOUNDS` and writes no fee. An ADMIN can approve or revoke
+  an override on `/api/admin/collection-requests/:id/weight-override` from the
+  request screen; the reason is copied into the status history when the
+  collection is captured.
 - The actual `collectedAt` timestamp is recorded when capture happens; it is
   not blocked by the planned slot, because an operator can arrive early or
   late. Proof-image signatures require the request to be assigned to the
@@ -330,6 +350,17 @@ Public sign-up (email/password or Google) always creates a `CUSTOMER`
 `UserProfile` through a Better Auth database hook. OPERATOR accounts can only
 be created by an ADMIN through the server endpoint, and the first ADMIN comes
 from the guarded bootstrap script below.
+
+Email/password sign-in does not require a verified address: no email provider
+is part of the project requirements. Account linking is still explicit:
+Google is the only trusted provider, and `requireLocalEmailVerified` stops an
+unverified, attacker-registered row from being claimed by the victim's OAuth
+sign-in.
+
+Session cookies are HttpOnly, `Secure` on HTTPS, `SameSite=None` in production
+(frontend and API are different `*.vercel.app` hosts), `Path=/` and host-only
+(no `Domain`). CSRF protection therefore depends on Better Auth's Origin
+checks, so `FRONTEND_ORIGIN` must stay exact.
 
 ## Data models
 
@@ -474,8 +505,12 @@ tests/                     Vitest + Supertest tests
 
 ## Notes
 
-- CORS is restricted to `FRONTEND_ORIGIN` (`http://localhost:3000`) with
-  credentials enabled; other browser origins receive no CORS headers.
+- CORS is restricted to the single exact `FRONTEND_ORIGIN` with credentials
+  enabled; other browser origins receive no CORS headers. Production
+  (`NODE_ENV=production`) requires `FRONTEND_ORIGIN` and `BETTER_AUTH_URL` to be
+  https, and Better Auth trusts `http://localhost:3000`/`:5000` only outside
+  production. Vercel previews also run as production, so they never trust
+  localhost.
 - `TRUST_PROXY` controls the `req.ip` used by IP rate limits and request logs.
   It defaults to one trusted hop in production (Render, Vercel, Cloudflare) and
   to `false` in development. Set it explicitly if your proxy chain has a
@@ -484,7 +519,20 @@ tests/                     Vitest + Supertest tests
 - Sensitive writes are rate limited per authenticated user (pickup request
   creation, payment session creation, upload signing/completion). SSLCommerz
   callbacks are IP-limited and the assistant keeps its own per-user budget.
-  Better Auth applies its built-in limits to `/api/auth` in production.
+  Better Auth applies explicit tightened limits to `/api/auth` and stores them
+  in MongoDB. Set `RATE_LIMIT_STORE=mongo` so the custom limiter's buckets are
+  shared across serverless instances too; the memory default is per instance.
+- Helmet sets the standard security headers on API responses. Better Auth
+  bodies are capped at 1 MB by `Content-Length`, and chunked bodies are
+  refused (411) because they have no trustworthy length.
+- SSLCommerz `fail`/`cancel` callbacks are audit-only: they record
+  `lastCallbackOutcome`/`lastCallbackReason` but never downgrade a payment. A
+  validated `success`/`ipn` callback can reconcile a previously failed attempt
+  to PAID, and the unique partial index still allows only one PAID row per
+  collection request.
+- Anonymous catalogue responses include active records only and omit internal
+  fields (Cloudinary public ids, recycling-center contact details and
+  capacity); `/api/admin/*` aliases keep the full management projection.
 - Request logs are JSON (Pino) with authorization headers, cookies, passwords,
   tokens and the MongoDB URI redacted.
 - `SIGINT`/`SIGTERM` stop accepting connections, close MongoDB and exit; a

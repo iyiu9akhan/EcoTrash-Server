@@ -8,6 +8,7 @@ import {
   configureTrustProxy,
   createApp,
   enforceAuthBodyLimit,
+  noStoreAuthToken,
 } from '../src/app.js';
 import type { Auth } from '../src/auth/better-auth.js';
 import { createLogger } from '../src/utils/logger.js';
@@ -35,6 +36,17 @@ describe('health endpoints', () => {
       status: 'unavailable',
       checks: { database: 'down', databaseState: 'disconnected' },
     });
+  });
+});
+
+describe('security headers', () => {
+  it('applies helmet headers to API responses', async () => {
+    const response = await request(app).get('/health');
+
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['x-frame-options']).toBe('SAMEORIGIN');
+    expect(response.headers['content-security-policy']).toBeDefined();
+    expect(response.headers['cross-origin-resource-policy']).toBe('cross-origin');
   });
 });
 
@@ -123,10 +135,11 @@ describe('error handling', () => {
   });
 
   it('rejects oversized Better Auth bodies before they reach the auth handler', () => {
-    const run = (contentLength?: string): unknown => {
-      const req = {
-        headers: contentLength === undefined ? {} : { 'content-length': contentLength },
-      } as unknown as Request;
+    const run = (contentLength?: string, transferEncoding?: string): unknown => {
+      const headers: Record<string, string> = {};
+      if (contentLength !== undefined) headers['content-length'] = contentLength;
+      if (transferEncoding !== undefined) headers['transfer-encoding'] = transferEncoding;
+      const req = { headers } as unknown as Request;
       let error: unknown;
       enforceAuthBodyLimit()(
         req,
@@ -144,6 +157,29 @@ describe('error handling', () => {
       statusCode: 413,
       code: 'PAYLOAD_TOO_LARGE',
     });
+    // A chunked body has no trustworthy length, so it is refused instead.
+    expect(run(undefined, 'chunked')).toMatchObject({
+      statusCode: 411,
+      code: 'LENGTH_REQUIRED',
+    });
+  });
+
+  it('marks the auth token response as no-store', () => {
+    const headers: Record<string, string> = {};
+    const res = {
+      setHeader: (key: string, value: string) => {
+        headers[key] = value;
+      },
+    } as unknown as Response;
+    let nextCalled = false;
+
+    noStoreAuthToken({ path: '/token' } as Request, res, (() => {
+      nextCalled = true;
+    }) as NextFunction);
+
+    expect(nextCalled).toBe(true);
+    expect(headers['Cache-Control']).toBe('no-store');
+    expect(headers['Pragma']).toBe('no-cache');
   });
 
   it('answers /api/auth with 413 when the declared body exceeds 1 MB', async () => {

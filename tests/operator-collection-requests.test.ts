@@ -402,6 +402,58 @@ describe('operator collection capture', () => {
     expect(zero.body).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
   });
 
+  it('blocks a weight far above the estimate until an ADMIN approves an override', async () => {
+    const assigned = requestDocument({ status: 'APPROVED' });
+    const findOne = vi
+      .spyOn(CollectionRequestModel, 'findOne')
+      .mockResolvedValue(assigned as never);
+    const updateSpy = vi.spyOn(CollectionRequestModel, 'findOneAndUpdate');
+
+    const app = createTestApp(operator);
+    const blocked = await request(app)
+      .post(`/api/operator/collection-requests/${String(assigned._id)}/collect`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          { categoryId: String(plasticId), actualWeightKg: 100 },
+          { categoryId: String(paperId), actualWeightKg: 1 },
+        ],
+      });
+
+    expect(blocked.status).toBe(422);
+    expect(blocked.body).toMatchObject({
+      error: {
+        code: 'WEIGHT_OUT_OF_BOUNDS',
+        details: { categoryId: String(plasticId), estimatedWeightKg: 2 },
+      },
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // The same capture is allowed once an administrator approved the override.
+    assigned.weightOverride = {
+      approvedBy: admin._id,
+      approvedAt: new Date(),
+      reason: 'Bulky item verified by an administrator',
+    };
+    findOne.mockResolvedValue(assigned as never);
+    updateSpy.mockReturnValue(
+      leanChain(requestDocument({ status: 'AWAITING_PAYMENT' })) as never,
+    );
+    mockSerializationLookups(assigned.serviceAreaId);
+
+    const allowed = await request(app)
+      .post(`/api/operator/collection-requests/${String(assigned._id)}/collect`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          { categoryId: String(plasticId), actualWeightKg: 100 },
+          { categoryId: String(paperId), actualWeightKg: 1 },
+        ],
+      });
+
+    expect(allowed.status).toBe(200);
+  });
+
   it('returns 404 for a request assigned to another operator and 409 for a wrong state', async () => {
     const requested = requestDocument({ status: 'REQUESTED' });
     const findOne = vi

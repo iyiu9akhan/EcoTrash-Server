@@ -4,6 +4,7 @@ import { createAuth } from '../dist/auth/better-auth.js';
 import { createJwtVerifierFromEnv } from '../dist/auth/token-verifier.js';
 import { loadEnv, resolveTrustProxy } from '../dist/config/env.js';
 import { connectToDatabase, getDatabase } from '../dist/db/mongoose.js';
+import { useMongoRateLimitStore } from '../dist/middleware/mongo-rate-limit-store.js';
 import { createCloudinaryAdminClient } from '../dist/services/cloudinary.js';
 import { geminiConfigFromEnv } from '../dist/services/gemini.js';
 import { sslcommerzConfigFromEnv } from '../dist/services/sslcommerz.js';
@@ -24,6 +25,10 @@ async function createServerApp() {
   const logger = createLogger(env.LOG_LEVEL);
 
   await connectToDatabase(env.MONGODB_URI, logger);
+
+  if (env.RATE_LIMIT_STORE === 'mongo') {
+    await useMongoRateLimitStore(getDatabase());
+  }
 
   const auth = createAuth({ db: getDatabase(), env });
 

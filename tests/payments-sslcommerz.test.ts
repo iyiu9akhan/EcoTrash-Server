@@ -208,7 +208,12 @@ function setupInMemoryStore(initialRequest: ReturnType<typeof makeAwaitingPaymen
     const found =
       payments.find((p) => {
         if (filter['_id'] && String(p._id) !== String(filter['_id'])) return false;
-        if (filter['status'] && p.status !== filter['status']) return false;
+        const statusFilter = filter['status'];
+        if (typeof statusFilter === 'string' && p.status !== statusFilter) return false;
+        if (statusFilter && typeof statusFilter === 'object') {
+          const allowed = (statusFilter as { $in?: string[] })['$in'];
+          if (Array.isArray(allowed) && !allowed.includes(p.status)) return false;
+        }
         return true;
       }) ?? null;
 
@@ -435,7 +440,7 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
     expect(payments).toHaveLength(1);
   });
 
-  it('rejects altered amounts and marks the attempt FAILED without marking the request PAID', async () => {
+  it('rejects altered amounts, audits the attempt, and never marks the request PAID', async () => {
     const reqDoc = makeAwaitingPaymentRequest();
     const { payments } = setupInMemoryStore(reqDoc);
 
@@ -470,8 +475,10 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
 
     expect(ipnRes.status).toBe(422);
     expect(ipnRes.body.received).toBe(false);
-    expect(payments[0]?.status).toBe('FAILED');
-    expect(reqDoc.paymentStatus).toBe('FAILED');
+    // A tampered callback is audit data only: the attempt stays reconcilable.
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(payments[0]?.lastCallbackReason).toMatch(/amount mismatch/);
+    expect(reqDoc.paymentStatus).toBe('PENDING');
     expect(reqDoc.status).toBe('AWAITING_PAYMENT');
   });
 
@@ -511,9 +518,11 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
 
     expect(failRes.status).toBe(303);
     expect(failRes.headers['location']).toContain('outcome=failed');
-    expect(payments[0]?.status).toBe('FAILED');
-    expect(payments[0]?.failureReason).toBe('Insufficient funds');
-    expect(reqDoc.paymentStatus).toBe('FAILED');
+    // Unauthenticated fail callbacks are audit-only: nothing is downgraded.
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(payments[0]?.lastCallbackOutcome).toBe('gateway_failed');
+    expect(payments[0]?.lastCallbackReason).toBe('Insufficient funds');
+    expect(reqDoc.paymentStatus).toBe('PENDING');
 
     // Attempt 2 -> cancel
     const s2 = await request(app)
@@ -530,8 +539,9 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
 
     expect(cancelRes.status).toBe(303);
     expect(cancelRes.headers['location']).toContain('outcome=cancelled');
-    expect(payments[1]?.status).toBe('FAILED');
-    expect(reqDoc.paymentStatus).toBe('FAILED');
+    expect(payments[1]?.status).toBe('PENDING');
+    expect(payments[1]?.lastCallbackOutcome).toBe('gateway_cancelled');
+    expect(reqDoc.paymentStatus).toBe('PENDING');
 
     // Attempt 3 -> verified success
     const s3 = await request(app)
@@ -549,8 +559,8 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
     expect(successRes.status).toBe(303);
     expect(successRes.headers['location']).toContain('outcome=success');
     expect(payments).toHaveLength(3);
-    expect(payments[0]?.status).toBe('FAILED');
-    expect(payments[1]?.status).toBe('FAILED');
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(payments[1]?.status).toBe('PENDING');
     expect(payments[2]?.status).toBe('PAID');
     expect(reqDoc.paymentStatus).toBe('PAID');
     expect(reqDoc.status).toBe('PAID');
@@ -681,7 +691,8 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
     expect(res.status).toBe(422);
     expect(res.body.reason).toMatch(/callback payload/);
     expect(validateSpy).not.toHaveBeenCalled();
-    expect(payments[0]?.status).toBe('FAILED');
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(payments[0]?.lastCallbackReason).toMatch(/callback payload/);
     expect(reqDoc.status).toBe('AWAITING_PAYMENT');
   });
 
@@ -760,10 +771,10 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
 
       expect(res.status).toBe(422);
       expect(res.body.reason).toMatch(scenario.reason);
-      expect(payments[0]?.status).toBe('FAILED');
-      expect(payments[0]?.failureReason).toMatch(scenario.reason);
+      expect(payments[0]?.status).toBe('PENDING');
+      expect(payments[0]?.lastCallbackReason).toMatch(scenario.reason);
       expect(reqDoc.status).toBe('AWAITING_PAYMENT');
-      expect(reqDoc.paymentStatus).toBe('FAILED');
+      expect(reqDoc.paymentStatus).toBe('PENDING');
       // The gateway secret must never be persisted with the response.
       expect(JSON.stringify(payments[0]?.gatewayResponse ?? {})).not.toContain(
         'must-never-be-stored',
@@ -820,7 +831,9 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
 
     expect(res.status).toBe(409);
     expect(res.body.reason).toMatch(/already been paid/);
-    expect(payments[0]?.status).toBe('FAILED');
+    // A possible double charge is left pending for manual reconciliation.
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(payments[0]?.lastCallbackReason).toMatch(/already been paid/);
     expect(reqDoc.status).toBe('AWAITING_PAYMENT');
   });
 
@@ -866,6 +879,57 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
       .send({ tran_id: tranId, error: 'late gateway noise' });
     expect(lateFail.status).toBe(303);
     expect(payments[0]?.status).toBe('PAID');
+    expect(reqDoc.paymentStatus).toBe('PAID');
+    expect(reqDoc.status).toBe('PAID');
+  });
+
+  it('reconciles a FAILED attempt to PAID when a validated success callback arrives', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    const { payments } = setupInMemoryStore(reqDoc);
+
+    const client: SslcommerzClient = {
+      init: vi.fn(async () => ({
+        status: 'SUCCESS',
+        GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+      })),
+      validate: vi.fn(async ({ val_id }: { val_id: string }) => ({
+        status: 'VALID',
+        tran_id: payments[0]?.transactionId ?? '',
+        val_id,
+        amount: '125.00',
+        currency: 'BDT',
+        store_id: sslConfig.storeId,
+        value_a: String(reqDoc._id),
+      })),
+    };
+
+    const app = createTestApp(customer, { config: sslConfig, client });
+    const sessionRes = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    // Simulate an earlier (verified or legacy) callback that failed the
+    // attempt before the gateway confirmed the payment.
+    payments[0]!.status = 'FAILED';
+    payments[0]!.failureReason = 'Earlier fail callback';
+
+    const successRes = await request(app)
+      .post('/api/payments/sslcommerz/success')
+      .type('form')
+      .send({
+        tran_id: sessionRes.body.transactionId,
+        val_id: 'VAL_RECONCILE',
+        amount: '125.00',
+        currency: 'BDT',
+        store_id: sslConfig.storeId,
+        value_a: String(reqDoc._id),
+      });
+
+    expect(successRes.status).toBe(303);
+    expect(successRes.headers['location']).toContain('outcome=success');
+    expect(payments[0]?.status).toBe('PAID');
+    expect(payments[0]?.failureReason).toBeUndefined();
     expect(reqDoc.paymentStatus).toBe('PAID');
     expect(reqDoc.status).toBe('PAID');
   });

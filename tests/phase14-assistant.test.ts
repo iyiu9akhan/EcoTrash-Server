@@ -486,7 +486,7 @@ describe('Phase 14: POST /api/v1/assistant/chat', () => {
   it('rate limits repeated chat turns per authenticated user', async () => {
     const app = createTestApp(configuredClient(async () => 'ok'));
 
-    for (let index = 0; index < 20; index += 1) {
+    for (let index = 0; index < 10; index += 1) {
       const response = await request(app)
         .post('/api/assistant/chat')
         .set('Authorization', 'Bearer token')

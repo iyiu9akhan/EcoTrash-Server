@@ -24,9 +24,12 @@ export interface CreateAuthOptions {
  * BETTER_AUTH_URL. Localhost stays trusted outside production so a deployed
  * API can still be exercised from a local frontend during development.
  */
-function trustedOriginsFor(env: Env): string[] {
+export function trustedOriginsFor(env: Env): string[] {
   const origins = new Set([env.FRONTEND_ORIGIN, env.BETTER_AUTH_URL]);
 
+  // Localhost is a development convenience only. Production (and Vercel
+  // previews, which also run with NODE_ENV=production) must never trust it,
+  // so a deployed API cannot be driven from a local page.
   if (env.NODE_ENV !== 'production') {
     origins.add('http://localhost:3000');
     origins.add('http://localhost:5000');
@@ -51,6 +54,22 @@ export function createAuth({ db, env }: CreateAuthOptions) {
     database: mongodbAdapter(db),
     trustedOrigins: trustedOriginsFor(env),
 
+    // Better Auth's limiter is on by default in production; these explicit
+    // rules tighten credential endpoints and persist buckets in MongoDB so
+    // limits are shared by every serverless instance.
+    rateLimit: {
+      enabled: true,
+      window: 60,
+      max: 100,
+      storage: 'database',
+      customRules: {
+        '/sign-in/email': { window: 60, max: 10 },
+        '/sign-up/email': { window: 60, max: 5 },
+        '/sign-in/social': { window: 60, max: 10 },
+        '/token': { window: 60, max: 30 },
+      },
+    },
+
     // The frontend and API are separate sites (different *.vercel.app hosts),
     // so browsers only set/send the auth cookies on cross-site requests when
     // they are SameSite=None; Secure. `vercel.app` is a public suffix, which
@@ -66,7 +85,22 @@ export function createAuth({ db, env }: CreateAuthOptions) {
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
+      // No email provider is part of the project requirements, so sign-up is
+      // not blocked on a verification link. Account linking below still
+      // refuses to trust an unverified local row.
       requireEmailVerification: false,
+    },
+
+    account: {
+      // Explicit linking policy: only Google is trusted to prove ownership,
+      // and an unverified local row can never be claimed through it. This is
+      // the pre-hijack path where an attacker registers the victim's email
+      // first and waits for the victim's OAuth sign-in to attach to it.
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ['google'],
+        requireLocalEmailVerified: true,
+      },
     },
 
     ...(Object.keys(socialProviders).length > 0 ? { socialProviders } : {}),

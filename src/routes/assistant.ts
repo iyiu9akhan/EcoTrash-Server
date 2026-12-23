@@ -16,10 +16,10 @@ export const ASSISTANT_MAX_MESSAGE_CHARS = 2_000;
 export const ASSISTANT_MAX_HISTORY_TURNS = 16;
 export const ASSISTANT_MAX_TOTAL_CHARS = 12_000;
 
-/** Default budget: 20 chat turns per minute per authenticated user. */
+/** Default budget: 10 chat turns per minute per authenticated user. */
 export const DEFAULT_ASSISTANT_RATE_LIMIT = {
   windowMs: 60_000,
-  max: 20,
+  max: 10,
 } as const;
 
 const historyEntrySchema = z
@@ -151,6 +151,7 @@ export function createAssistantRouter({
   const limiter = createRateLimit({
     windowMs: rateLimit?.windowMs ?? DEFAULT_ASSISTANT_RATE_LIMIT.windowMs,
     max: rateLimit?.max ?? DEFAULT_ASSISTANT_RATE_LIMIT.max,
+    scope: 'assistant',
     code: 'ASSISTANT_RATE_LIMITED',
     message: 'Too many assistant messages. Please wait a moment and try again.',
     ...(rateLimit?.now ? { now: rateLimit.now } : {}),

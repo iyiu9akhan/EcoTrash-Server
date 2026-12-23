@@ -16,6 +16,7 @@ import {
   getUploadPolicy,
   isCloudinarySecureUrl,
   validateCloudinaryAsset,
+  type CloudinaryAssetMetadata,
   type UploadIntegration,
 } from '../services/cloudinary.js';
 import { UPLOAD_PURPOSES, type UploadPurpose } from '../types/enums.js';
@@ -363,7 +364,8 @@ export function createUploadRouter({
   // asset metadata), so bound them per user.
   const uploadLimit = createRateLimit({
     windowMs: 60_000,
-    max: 30,
+    max: 20,
+    scope: 'upload',
     code: 'UPLOAD_RATE_LIMITED',
     message: 'Too many image uploads. Please wait a moment and try again.',
   });
@@ -483,18 +485,27 @@ export function createUploadRouter({
       });
     }
 
-    const validated = validateCloudinaryAsset({
-      metadata,
-      expectedPublicId: intent.publicId,
-      policy: getUploadPolicy(intent.purpose),
-      cloudName: integration.config.cloudName,
-    });
-
-    if (input.secureUrl !== undefined && input.secureUrl !== validated.secureUrl) {
-      throw new AppError('The supplied URL does not match the uploaded asset', {
-        statusCode: 400,
-        code: 'UNTRUSTED_IMAGE_URL',
+    let validated: CloudinaryAssetMetadata;
+    try {
+      validated = validateCloudinaryAsset({
+        metadata,
+        expectedPublicId: intent.publicId,
+        policy: getUploadPolicy(intent.purpose),
+        cloudName: integration.config.cloudName,
       });
+
+      if (input.secureUrl !== undefined && input.secureUrl !== validated.secureUrl) {
+        throw new AppError('The supplied URL does not match the uploaded asset', {
+          statusCode: 400,
+          code: 'UNTRUSTED_IMAGE_URL',
+        });
+      }
+    } catch (error) {
+      // The bytes are already stored in Cloudinary. Remove the rejected asset
+      // (best effort) so an oversized or invalid upload cannot be used to fill
+      // the account's storage; the DB intent stays PENDING and expires.
+      await integration.adminClient.deleteImage?.(intent.publicId).catch(() => undefined);
+      throw error;
     }
 
     // Claim the intent atomically: a signature can be completed exactly once,

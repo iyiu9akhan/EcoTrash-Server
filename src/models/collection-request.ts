@@ -40,6 +40,17 @@ export interface CollectionRequestStatusEvent {
 }
 
 /**
+ * ADMIN approval to exceed the actual-vs-estimated weight guardrail during
+ * collection. Recorded on the request so the operator capture and the billing
+ * adjustment stay auditable.
+ */
+export interface WeightOverride {
+  approvedBy: Types.ObjectId;
+  approvedAt: Date;
+  reason: string;
+}
+
+/**
  * Customer identity at submission time. The auth identity can change later
  * (name, email, phone), so the request keeps its own immutable copy.
  */
@@ -83,6 +94,7 @@ export interface CollectionRequest {
   proofImagePublicId?: string;
   collectionNotes?: string;
   recyclingCenterId?: Types.ObjectId;
+  weightOverride?: WeightOverride;
   statusHistory: CollectionRequestStatusEvent[];
   cancelledAt?: Date;
   cancellationReason?: string;
@@ -126,6 +138,15 @@ const statusEventSchema = new Schema<CollectionRequestStatusEvent>(
     status: { type: String, enum: REQUEST_STATUSES, required: true },
     changedAt: { type: Date, required: true },
     note: { type: String, trim: true, maxlength: 500 },
+  },
+  { _id: false, versionKey: false },
+);
+
+const weightOverrideSchema = new Schema<WeightOverride>(
+  {
+    approvedBy: { type: Schema.Types.ObjectId, ref: 'UserProfile', required: true },
+    approvedAt: { type: Date, required: true },
+    reason: { type: String, required: true, trim: true, maxlength: 500 },
   },
   { _id: false, versionKey: false },
 );
@@ -209,6 +230,7 @@ const collectionRequestSchema = new Schema<CollectionRequest>(
     proofImagePublicId: { type: String, trim: true, maxlength: 512 },
     collectionNotes: { type: String, trim: true, maxlength: 2000 },
     recyclingCenterId: { type: Schema.Types.ObjectId, ref: 'RecyclingCenter' },
+    weightOverride: weightOverrideSchema,
     statusHistory: { type: [statusEventSchema], default: [] },
     cancelledAt: Date,
     cancellationReason: { type: String, trim: true, maxlength: 500 },
