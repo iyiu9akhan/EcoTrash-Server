@@ -5,7 +5,7 @@ import type { Logger } from 'pino';
 import { createApp } from './app.js';
 import { createAuth } from './auth/better-auth.js';
 import { createJwtVerifierFromEnv } from './auth/token-verifier.js';
-import { EnvValidationError, loadEnv } from './config/env.js';
+import { EnvValidationError, loadEnv, resolveTrustProxy } from './config/env.js';
 import { connectToDatabase, disconnectFromDatabase, getDatabase } from './db/mongoose.js';
 import {
   createCloudinaryAdminClient,
@@ -104,6 +104,7 @@ async function main(): Promise<void> {
   const app = createApp({
     frontendOrigin: env.FRONTEND_ORIGIN,
     logger,
+    trustProxy: resolveTrustProxy(env),
     authIntegration: {
       auth,
       verifyToken: createJwtVerifierFromEnv(env),

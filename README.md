@@ -21,6 +21,7 @@ Create a local `.env` from `.env.example` and fill in the values:
 | `NODE_ENV`        | no       | `development` | `development`, `test` or `production`              |
 | `PORT`            | no       | `5000`        | HTTP port (1-65535)                                 |
 | `LOG_LEVEL`       | no       | `info`        | Pino level (`fatal` ... `trace`, or `silent`)       |
+| `TRUST_PROXY`     | no       | `1` in production, `false` otherwise | Express `trust proxy` value for real client IPs behind a reverse proxy: `true`/`false`, a hop count, `loopback`/`linklocal`/`uniquelocal`, or a subnet list |
 | `FRONTEND_ORIGIN` | yes      | -             | CORS + trusted auth origin, `http://localhost:3000` |
 | `MONGODB_URI`     | yes      | -             | `mongodb://` or `mongodb+srv://` connection string  |
 | `BETTER_AUTH_URL` | yes      | -             | Public backend URL, `http://localhost:5000`         |
@@ -455,6 +456,11 @@ tests/                     Vitest + Supertest tests
 
 - CORS is restricted to `FRONTEND_ORIGIN` (`http://localhost:3000`) with
   credentials enabled; other browser origins receive no CORS headers.
+- `TRUST_PROXY` controls the `req.ip` used by IP rate limits and request logs.
+  It defaults to one trusted hop in production (Render, Vercel, Cloudflare) and
+  to `false` in development. Set it explicitly if your proxy chain has a
+  different depth, or to `false` when the API is exposed directly so clients
+  cannot spoof `X-Forwarded-For`.
 - Sensitive writes are rate limited per authenticated user (pickup request
   creation, payment session creation, upload signing/completion). SSLCommerz
   callbacks are IP-limited and the assistant keeps its own per-user budget.

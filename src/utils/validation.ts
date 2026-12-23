@@ -7,10 +7,17 @@ export const objectIdSchema = z
   .trim()
   .regex(/^[a-f\d]{24}$/i, 'must be a 24-character ObjectId');
 
+/**
+ * Pagination is clamped rather than rejected: a page below 1 becomes 1 and a
+ * limit outside 1..100 is capped, which is what the API documentation
+ * promises. Non-numeric values still fail validation.
+ */
 export const paginationSchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  page: z.coerce.number().int().default(1),
+  limit: z.coerce.number().int().default(20),
 });
+
+export const MAX_PAGE_LIMIT = 100;
 
 export interface Pagination {
   page: number;
@@ -19,7 +26,9 @@ export interface Pagination {
 }
 
 export function parsePagination(query: unknown): Pagination {
-  const { page, limit } = paginationSchema.parse(query ?? {});
+  const parsed = paginationSchema.parse(query ?? {});
+  const page = Math.max(1, parsed.page);
+  const limit = Math.min(MAX_PAGE_LIMIT, Math.max(1, parsed.limit));
   return { page, limit, skip: (page - 1) * limit };
 }
 

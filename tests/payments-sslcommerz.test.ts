@@ -556,6 +556,320 @@ describe('SSLCommerz payment session, callbacks, IPN, and retry', () => {
     expect(reqDoc.status).toBe('PAID');
   });
 
+  it('returns 404 when the collection request belongs to another customer', async () => {
+    const reqDoc = makeAwaitingPaymentRequest({ customerId: new Types.ObjectId() });
+    setupInMemoryStore(reqDoc);
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: {
+        init: vi.fn(),
+        validate: vi.fn(),
+      },
+    });
+
+    const response = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('COLLECTION_REQUEST_NOT_FOUND');
+  });
+
+  it('refuses a new session once the request is already paid', async () => {
+    const reqDoc = makeAwaitingPaymentRequest({ status: 'PAID', paymentStatus: 'PAID' });
+    setupInMemoryStore(reqDoc);
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: { init: vi.fn(), validate: vi.fn() },
+    });
+
+    const response = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('PAYMENT_ALREADY_COMPLETED');
+  });
+
+  it('returns 400 without tran_id/val_id and 404 for an unknown transaction', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    setupInMemoryStore(reqDoc);
+    const app = createTestApp(customer, { config: sslConfig });
+
+    const missing = await request(app)
+      .post('/api/payments/sslcommerz/ipn')
+      .type('form')
+      .send({ tran_id: 'ECO-UNKNOWN', val_id: 'VAL_X' });
+    expect(missing.status).toBe(404);
+    expect(missing.body.reason).toMatch(/not found/);
+
+    const incomplete = await request(app)
+      .post('/api/payments/sslcommerz/ipn')
+      .type('form')
+      .send({ tran_id: 'ECO-UNKNOWN' });
+    expect(incomplete.status).toBe(400);
+  });
+
+  it('returns 502 and keeps the attempt PENDING when the validation API is unavailable', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    const { payments } = setupInMemoryStore(reqDoc);
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: {
+        init: vi.fn(async () => ({
+          status: 'SUCCESS',
+          GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+        })),
+        validate: vi.fn(async () => {
+          throw new Error('Validation gateway timeout');
+        }),
+      },
+    });
+
+    const sessionRes = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    const ipnRes = await request(app)
+      .post('/api/payments/sslcommerz/ipn')
+      .type('form')
+      .send({ tran_id: sessionRes.body.transactionId, val_id: 'VAL_TIMEOUT' });
+
+    expect(ipnRes.status).toBe(502);
+    expect(ipnRes.body.received).toBe(false);
+    // A transient validation failure must not burn the attempt.
+    expect(payments[0]?.status).toBe('PENDING');
+    expect(reqDoc.status).toBe('AWAITING_PAYMENT');
+  });
+
+  it('rejects a tampered callback payload before calling the validation API', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    const { payments } = setupInMemoryStore(reqDoc);
+    const validateSpy = vi.fn();
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: {
+        init: vi.fn(async () => ({
+          status: 'SUCCESS',
+          GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+        })),
+        validate: validateSpy,
+      },
+    });
+
+    const sessionRes = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    const res = await request(app)
+      .post('/api/payments/sslcommerz/ipn')
+      .type('form')
+      .send({
+        tran_id: sessionRes.body.transactionId,
+        val_id: 'VAL_TAMPER',
+        value_a: String(new Types.ObjectId()),
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body.reason).toMatch(/callback payload/);
+    expect(validateSpy).not.toHaveBeenCalled();
+    expect(payments[0]?.status).toBe('FAILED');
+    expect(reqDoc.status).toBe('AWAITING_PAYMENT');
+  });
+
+  const validationMismatches: Array<{
+    label: string;
+    override: Record<string, unknown>;
+    reason: RegExp;
+  }> = [
+    {
+      label: 'a non-VALID gateway status',
+      override: { status: 'INVALID' },
+      reason: /validation returned status/,
+    },
+    {
+      label: 'a transaction id that does not match the stored attempt',
+      override: { tran_id: 'ECO-SOMEONE-ELSE' },
+      reason: /Transaction ID mismatch/,
+    },
+    {
+      label: 'an amount that does not match the stored attempt',
+      override: { amount: '124.00' },
+      reason: /amount mismatch/,
+    },
+    {
+      label: 'a currency that does not match the stored attempt',
+      override: { currency: 'USD' },
+      reason: /Currency mismatch/,
+    },
+    {
+      label: 'a merchant store id that does not match ours',
+      override: { store_id: 'attacker_store' },
+      reason: /Merchant store identity mismatch/,
+    },
+    {
+      label: 'a collection request reference that does not match',
+      override: { value_a: String(new Types.ObjectId()) },
+      reason: /Collection request reference mismatch/,
+    },
+  ];
+
+  for (const scenario of validationMismatches) {
+    it(`rejects ${scenario.label} from the validation API`, async () => {
+      const reqDoc = makeAwaitingPaymentRequest();
+      const { payments } = setupInMemoryStore(reqDoc);
+
+      const app = createTestApp(customer, {
+        config: sslConfig,
+        client: {
+          init: vi.fn(async () => ({
+            status: 'SUCCESS',
+            GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+          })),
+          validate: vi.fn(async ({ val_id }: { val_id: string }) => ({
+            status: 'VALID',
+            tran_id: payments[0]?.transactionId ?? '',
+            val_id,
+            amount: '125.00',
+            currency: 'BDT',
+            store_id: sslConfig.storeId,
+            value_a: String(reqDoc._id),
+            store_passwd: 'must-never-be-stored',
+            ...scenario.override,
+          })),
+        },
+      });
+
+      const sessionRes = await request(app)
+        .post('/api/payments/sslcommerz/session')
+        .set('Authorization', 'Bearer token')
+        .send({ collectionRequestId: String(reqDoc._id) });
+
+      const res = await request(app)
+        .post('/api/payments/sslcommerz/ipn')
+        .type('form')
+        .send({ tran_id: sessionRes.body.transactionId, val_id: 'VAL_MISMATCH' });
+
+      expect(res.status).toBe(422);
+      expect(res.body.reason).toMatch(scenario.reason);
+      expect(payments[0]?.status).toBe('FAILED');
+      expect(payments[0]?.failureReason).toMatch(scenario.reason);
+      expect(reqDoc.status).toBe('AWAITING_PAYMENT');
+      expect(reqDoc.paymentStatus).toBe('FAILED');
+      // The gateway secret must never be persisted with the response.
+      expect(JSON.stringify(payments[0]?.gatewayResponse ?? {})).not.toContain(
+        'must-never-be-stored',
+      );
+    });
+  }
+
+  it('rejects a second PAID transaction for the same collection request', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    const { payments } = setupInMemoryStore(reqDoc);
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: {
+        init: vi.fn(async () => ({
+          status: 'SUCCESS',
+          GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+        })),
+        validate: vi.fn(async ({ val_id }: { val_id: string }) => ({
+          status: 'VALID',
+          tran_id: payments[0]?.transactionId ?? '',
+          val_id,
+          amount: '125.00',
+          currency: 'BDT',
+          store_id: sslConfig.storeId,
+          value_a: String(reqDoc._id),
+        })),
+      },
+    });
+
+    const sessionRes = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+
+    // Another transaction already settled this request.
+    payments.push({
+      _id: new Types.ObjectId(),
+      collectionRequestId: reqDoc._id,
+      customerId: customer._id,
+      amount: 125,
+      currency: 'BDT',
+      status: 'PAID',
+      paidAt: new Date(),
+      transactionId: 'ECO-ALREADY-PAID',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const res = await request(app)
+      .post('/api/payments/sslcommerz/ipn')
+      .type('form')
+      .send({ tran_id: sessionRes.body.transactionId, val_id: 'VAL_SECOND' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.reason).toMatch(/already been paid/);
+    expect(payments[0]?.status).toBe('FAILED');
+    expect(reqDoc.status).toBe('AWAITING_PAYMENT');
+  });
+
+  it('never downgrades a PAID payment when a late fail/cancel callback arrives', async () => {
+    const reqDoc = makeAwaitingPaymentRequest();
+    const { payments } = setupInMemoryStore(reqDoc);
+
+    const app = createTestApp(customer, {
+      config: sslConfig,
+      client: {
+        init: vi.fn(async () => ({
+          status: 'SUCCESS',
+          GatewayPageURL: 'https://sandbox.sslcommerz.com/pay',
+        })),
+        validate: vi.fn(async ({ val_id }: { val_id: string }) => ({
+          status: 'VALID',
+          tran_id: payments[0]?.transactionId ?? '',
+          val_id,
+          amount: '125.00',
+          currency: 'BDT',
+          store_id: sslConfig.storeId,
+          value_a: String(reqDoc._id),
+        })),
+      },
+    });
+
+    const sessionRes = await request(app)
+      .post('/api/payments/sslcommerz/session')
+      .set('Authorization', 'Bearer token')
+      .send({ collectionRequestId: String(reqDoc._id) });
+    const tranId = sessionRes.body.transactionId as string;
+
+    await request(app)
+      .post('/api/payments/sslcommerz/success')
+      .type('form')
+      .send({ tran_id: tranId, val_id: 'VAL_LATE_FAIL' });
+    expect(payments[0]?.status).toBe('PAID');
+    expect(reqDoc.paymentStatus).toBe('PAID');
+
+    const lateFail = await request(app)
+      .post('/api/payments/sslcommerz/fail')
+      .type('form')
+      .send({ tran_id: tranId, error: 'late gateway noise' });
+    expect(lateFail.status).toBe(303);
+    expect(payments[0]?.status).toBe('PAID');
+    expect(reqDoc.paymentStatus).toBe('PAID');
+    expect(reqDoc.status).toBe('PAID');
+  });
+
   it('rate limits session creation per customer', async () => {
     const reqDoc = makeAwaitingPaymentRequest();
     setupInMemoryStore(reqDoc);

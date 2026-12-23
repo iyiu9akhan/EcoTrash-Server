@@ -5,6 +5,7 @@ import { toNodeHandler } from 'better-auth/node';
 import type { Logger } from 'pino';
 import type { Auth } from './auth/better-auth.js';
 import type { TokenVerifier } from './auth/token-verifier.js';
+import type { TrustProxySetting } from './config/env.js';
 import { AppError } from './errors/app-error.js';
 import { createErrorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createRequestLogger } from './middleware/request-logger.js';
@@ -55,6 +56,19 @@ export interface AppOptions {
   uploadIntegration?: UploadIntegration;
   sslcommerzIntegration?: SslcommerzIntegration;
   geminiIntegration?: GeminiIntegration;
+  /** Express `trust proxy` setting; see resolveTrustProxy in config/env.ts. */
+  trustProxy?: TrustProxySetting;
+}
+
+/**
+ * Applies the Express `trust proxy` setting used by req.ip/req.ips. Rate
+ * limiters and request logs read the client IP from there, so behind a
+ * reverse proxy this must match the actual number of hops.
+ */
+export function configureTrustProxy(app: Express, setting: TrustProxySetting | undefined): void {
+  if (setting !== undefined) {
+    app.set('trust proxy', setting);
+  }
 }
 
 export function createApp({
@@ -64,10 +78,12 @@ export function createApp({
   uploadIntegration,
   sslcommerzIntegration,
   geminiIntegration,
+  trustProxy,
 }: AppOptions): Express {
   const app = express();
 
   app.disable('x-powered-by');
+  configureTrustProxy(app, trustProxy);
 
   app.use(createRequestLogger(logger));
 

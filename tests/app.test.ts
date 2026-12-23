@@ -1,8 +1,14 @@
+import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { request as httpRequest } from 'node:http';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { AUTH_BODY_LIMIT_BYTES, createApp, enforceAuthBodyLimit } from '../src/app.js';
+import {
+  AUTH_BODY_LIMIT_BYTES,
+  configureTrustProxy,
+  createApp,
+  enforceAuthBodyLimit,
+} from '../src/app.js';
 import type { Auth } from '../src/auth/better-auth.js';
 import { createLogger } from '../src/utils/logger.js';
 
@@ -53,6 +59,44 @@ describe('CORS', () => {
     const response = await request(app).get('/health').set('Origin', 'http://evil.example');
 
     expect(response.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});
+
+describe('trust proxy', () => {
+  function ipApp(setting: boolean | number | string) {
+    const app = express();
+    configureTrustProxy(app, setting);
+    app.get('/ip', (req, res) => {
+      res.json({ ip: req.ip, ips: req.ips });
+    });
+    return app;
+  }
+
+  it('uses X-Forwarded-For for the client IP when trust proxy is enabled', async () => {
+    const response = await request(ipApp(1))
+      .get('/ip')
+      .set('X-Forwarded-For', '203.0.113.9');
+
+    expect(response.body).toMatchObject({ ip: '203.0.113.9', ips: ['203.0.113.9'] });
+  });
+
+  it('ignores X-Forwarded-For when trust proxy is disabled', async () => {
+    const response = await request(ipApp(false))
+      .get('/ip')
+      .set('X-Forwarded-For', '203.0.113.9');
+
+    expect(response.body.ip).not.toBe('203.0.113.9');
+    expect(response.body.ips).toEqual([]);
+  });
+
+  it('applies the configured setting to the real app factory', () => {
+    const app = createApp({
+      frontendOrigin: FRONTEND_ORIGIN,
+      logger: createLogger('silent'),
+      trustProxy: 1,
+    });
+
+    expect(app.get('trust proxy')).toBe(1);
   });
 });
 

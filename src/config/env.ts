@@ -66,6 +66,37 @@ const mongodbUriSchema = z
     'must be a MongoDB connection string (mongodb:// or mongodb+srv://)',
   );
 
+/**
+ * Express `trust proxy` value: boolean, hop count, preset name (`loopback`,
+ * `linklocal`, `uniquelocal`) or a comma-separated subnet list. An empty value
+ * counts as unset.
+ */
+export type TrustProxySetting = boolean | number | string;
+
+const trustProxySchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((value): TrustProxySetting | undefined => {
+    if (value === undefined || value === '') {
+      return undefined;
+    }
+
+    const normalized = value.toLowerCase();
+    if (normalized === 'true') {
+      return true;
+    }
+    if (normalized === 'false') {
+      return false;
+    }
+    if (/^\d+$/.test(normalized)) {
+      return Number(normalized);
+    }
+
+    // Express accepts named ranges and comma-separated subnet lists verbatim.
+    return value;
+  });
+
 export const envSchema = z
   .object({
     NODE_ENV: nodeEnvSchema.default('development'),
@@ -73,6 +104,8 @@ export const envSchema = z
     FRONTEND_ORIGIN: httpOrigin('FRONTEND_ORIGIN'),
     MONGODB_URI: mongodbUriSchema,
     LOG_LEVEL: logLevelSchema.default('info'),
+    // Reverse-proxy hops trusted for req.ip (rate limiting, request logs).
+    TRUST_PROXY: trustProxySchema,
 
     // Better Auth
     BETTER_AUTH_SECRET: z
@@ -169,6 +202,21 @@ export const envSchema = z
   });
 
 export type Env = z.infer<typeof envSchema>;
+
+/**
+ * Express `trust proxy` setting for this deployment. An explicit TRUST_PROXY
+ * always wins; otherwise production trusts one proxy hop (Render, Vercel,
+ * Cloudflare) while local development stays untrusted so a client cannot spoof
+ * X-Forwarded-For and dodge IP rate limits.
+ */
+export function resolveTrustProxy(
+  env: Pick<Env, 'TRUST_PROXY' | 'NODE_ENV'>,
+): TrustProxySetting {
+  if (env.TRUST_PROXY !== undefined) {
+    return env.TRUST_PROXY;
+  }
+  return env.NODE_ENV === 'production' ? 1 : false;
+}
 
 /** Environment needed by database-only scripts (seed, admin bootstrap). */
 export const databaseEnvSchema = z.object({

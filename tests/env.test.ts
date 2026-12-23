@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EnvValidationError, loadEnv } from '../src/config/env.js';
+import { EnvValidationError, loadEnv, resolveTrustProxy } from '../src/config/env.js';
 
 const validEnv = {
   FRONTEND_ORIGIN: 'http://localhost:3000',
@@ -52,6 +52,30 @@ describe('loadEnv', () => {
 
   it('rejects a port outside the valid range', () => {
     expect(() => loadEnv({ ...validEnv, PORT: '70000' })).toThrowError(/PORT/);
+  });
+
+  it('trusts no proxy in development but one hop in production by default', () => {
+    expect(resolveTrustProxy(loadEnv({ ...validEnv }))).toBe(false);
+    expect(
+      resolveTrustProxy(loadEnv({ ...validEnv, NODE_ENV: 'production' })),
+    ).toBe(1);
+  });
+
+  it('parses TRUST_PROXY overrides for boolean, hop count and named ranges', () => {
+    expect(loadEnv({ ...validEnv, TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ ...validEnv, TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
+    expect(loadEnv({ ...validEnv, TRUST_PROXY: '2' }).TRUST_PROXY).toBe(2);
+    expect(loadEnv({ ...validEnv, TRUST_PROXY: 'loopback' }).TRUST_PROXY).toBe('loopback');
+    expect(
+      loadEnv({ ...validEnv, TRUST_PROXY: '10.0.0.0/8,172.16.0.0/12' }).TRUST_PROXY,
+    ).toBe('10.0.0.0/8,172.16.0.0/12');
+    expect(loadEnv({ ...validEnv, TRUST_PROXY: '' }).TRUST_PROXY).toBeUndefined();
+
+    expect(
+      resolveTrustProxy(
+        loadEnv({ ...validEnv, NODE_ENV: 'production', TRUST_PROXY: 'false' }),
+      ),
+    ).toBe(false);
   });
 
   it('defaults the Cloudinary folder root and upload TTL', () => {

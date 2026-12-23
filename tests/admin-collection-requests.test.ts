@@ -202,6 +202,22 @@ describe('admin collection request queue', () => {
     });
   });
 
+  it('clamps an out-of-range page and limit instead of rejecting them', async () => {
+    vi.spyOn(CollectionRequestModel, 'find').mockReturnValue(leanChain([]) as never);
+    const countSpy = vi
+      .spyOn(CollectionRequestModel, 'countDocuments')
+      .mockResolvedValue(250 as never);
+
+    const app = createTestApp(admin);
+    const response = await request(app)
+      .get('/api/admin/collection-requests?page=0&limit=1000')
+      .set('Authorization', 'Bearer token');
+
+    expect(response.status).toBe(200);
+    expect(countSpy).toHaveBeenCalledTimes(1);
+    expect(response.body.pagination).toEqual({ page: 1, limit: 100, total: 250, pages: 3 });
+  });
+
   it('rejects an unknown sort field', async () => {
     const app = createTestApp(admin);
     const response = await request(app)

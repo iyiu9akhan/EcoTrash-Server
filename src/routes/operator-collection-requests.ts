@@ -790,8 +790,30 @@ export function createOperatorCollectionRequestRouter({
 
     input.items.forEach((itemInput, index) => {
       const existingItem = itemByCategory.get(itemInput.categoryId)!;
+
+      // The collected weight was already used to compute the final fee, so the
+      // recycling step may complete a missing value but can never rewrite it.
+      if (
+        itemInput.actualWeightKg !== undefined &&
+        existingItem.actualWeightKg !== undefined &&
+        Math.abs(itemInput.actualWeightKg - existingItem.actualWeightKg) > WEIGHT_SPLIT_EPSILON
+      ) {
+        throw new AppError(
+          `Actual collected weight for ${existingItem.categoryName} is already recorded (${existingItem.actualWeightKg} kg) and cannot be changed during recycling`,
+          {
+            statusCode: 400,
+            code: 'WEIGHT_SPLIT_MISMATCH',
+            details: {
+              categoryId: itemInput.categoryId,
+              actualWeightKg: existingItem.actualWeightKg,
+              providedActualWeightKg: itemInput.actualWeightKg,
+            },
+          },
+        );
+      }
+
       const actualWeight = roundWeight(
-        itemInput.actualWeightKg ?? existingItem.actualWeightKg ?? 0,
+        existingItem.actualWeightKg ?? itemInput.actualWeightKg ?? 0,
       );
       const recyclable = roundWeight(itemInput.recyclableWeightKg);
       const nonRecyclable = roundWeight(itemInput.nonRecyclableWeightKg);

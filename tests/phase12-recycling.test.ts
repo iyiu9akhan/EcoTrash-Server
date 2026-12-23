@@ -177,6 +177,99 @@ describe('Phase 12: Recycling workflow, completion gates, and summaries', () => 
     expect(mismatchRes.body.error.code).toBe('WEIGHT_SPLIT_MISMATCH');
   });
 
+  it('rejects duplicate, foreign, negative and over-actual recycling quantities', async () => {
+    const paid = makePaidRequest();
+    vi.spyOn(CollectionRequestModel, 'findOne').mockResolvedValue(paid as never);
+
+    const app = createTestApp(operator);
+    const [first, second] = paid.items;
+
+    const duplicate = await request(app)
+      .patch(`/api/operator/collection-requests/${paid._id}/recycling`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          {
+            categoryId: String(first!.categoryId),
+            recyclableWeightKg: 3,
+            nonRecyclableWeightKg: 2,
+            processingStatus: 'PROCESSED',
+          },
+          {
+            categoryId: String(first!.categoryId),
+            recyclableWeightKg: 1,
+            nonRecyclableWeightKg: 0,
+            processingStatus: 'PROCESSED',
+          },
+        ],
+      });
+    expect(duplicate.status).toBe(400);
+
+    const foreign = await request(app)
+      .patch(`/api/operator/collection-requests/${paid._id}/recycling`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          {
+            categoryId: String(new Types.ObjectId()),
+            recyclableWeightKg: 3,
+            nonRecyclableWeightKg: 2,
+            processingStatus: 'PROCESSED',
+          },
+        ],
+      });
+    expect(foreign.status).toBe(400);
+    expect(foreign.body.error.code).toBe('ITEM_MISMATCH');
+
+    const negative = await request(app)
+      .patch(`/api/operator/collection-requests/${paid._id}/recycling`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          {
+            categoryId: String(first!.categoryId),
+            recyclableWeightKg: -1,
+            nonRecyclableWeightKg: 6,
+            processingStatus: 'PROCESSED',
+          },
+        ],
+      });
+    expect(negative.status).toBe(400);
+
+    const overActual = await request(app)
+      .patch(`/api/operator/collection-requests/${paid._id}/recycling`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          {
+            categoryId: String(first!.categoryId),
+            recyclableWeightKg: 4,
+            nonRecyclableWeightKg: 2, // 6 kg > 5 kg actually collected
+            processingStatus: 'PROCESSED',
+          },
+        ],
+      });
+    expect(overActual.status).toBe(400);
+    expect(overActual.body.error.code).toBe('WEIGHT_SPLIT_MISMATCH');
+
+    const inconsistentActual = await request(app)
+      .patch(`/api/operator/collection-requests/${paid._id}/recycling`)
+      .set('Authorization', 'Bearer token')
+      .send({
+        items: [
+          {
+            categoryId: String(second!.categoryId),
+            actualWeightKg: 7, // stored actual weight is 5
+            recyclableWeightKg: 5,
+            nonRecyclableWeightKg: 2,
+            processingStatus: 'PROCESSED',
+          },
+        ],
+      });
+    expect(inconsistentActual.status).toBe(400);
+    expect(inconsistentActual.body.error.code).toBe('WEIGHT_SPLIT_MISMATCH');
+  });
+
   it('rejects newly selecting an inactive recycling center', async () => {
     const paid = makePaidRequest();
     const inactiveCenterId = new Types.ObjectId();
