@@ -93,6 +93,25 @@ function isAdminRequest(req: { user?: { role: string } }): boolean {
 }
 
 /**
+ * Explicit allowlist for PATCH /api/categories/:id. Only keys that were really
+ * sent end up in the `$set`, so an omitted (or undefined) isActive can never
+ * overwrite the stored value with false.
+ */
+export function buildCategoryUpdate(
+  input: z.infer<typeof updateCategorySchema>,
+): Record<string, unknown> {
+  const update: Record<string, unknown> = {};
+
+  for (const field of ['name', 'description', 'pricePerKg', 'isActive'] as const) {
+    if (input[field] !== undefined) {
+      update[field] = input[field];
+    }
+  }
+
+  return update;
+}
+
+/**
  * Accepts only images the server can vouch for:
  * - a local static path (`/images/...`) for seeded/development assets,
  * - a public id from a completed upload intent owned by the caller,
@@ -251,16 +270,19 @@ export function createCategoryRouter({
       });
     }
 
-    const update: Record<string, unknown> = {};
-    for (const field of ['name', 'description', 'pricePerKg', 'isActive'] as const) {
-      if (input[field] !== undefined) {
-        update[field] = input[field];
-      }
-    }
+    const update = buildCategoryUpdate(input);
 
     if (input.image !== undefined || input.imagePublicId !== undefined) {
       Object.assign(update, await resolveCategoryImage(input, String(user._id), uploadIntegration));
     }
+
+    // Old-asset cleanup is keyed only on a Cloudinary image replacement:
+    // toggling isActive (or editing any other field) never deletes an image.
+    const previousPublicId =
+      typeof update['imagePublicId'] === 'string'
+        ? (await WasteCategoryModel.findById(categoryId).select('imagePublicId').lean())
+            ?.imagePublicId
+        : undefined;
 
     const category = await WasteCategoryModel.findByIdAndUpdate(
       categoryId,
@@ -273,6 +295,19 @@ export function createCategoryRouter({
         statusCode: 404,
         code: 'CATEGORY_NOT_FOUND',
       });
+    }
+
+    const nextPublicId = update['imagePublicId'];
+    if (
+      uploadIntegration !== undefined &&
+      previousPublicId !== undefined &&
+      typeof nextPublicId === 'string' &&
+      nextPublicId !== previousPublicId &&
+      !(await WasteCategoryModel.exists({ imagePublicId: previousPublicId }))
+    ) {
+      // Best effort after the committed update: a Cloudinary hiccup can never
+      // fail the edit or change isActive.
+      await uploadIntegration.adminClient.deleteImage?.(previousPublicId).catch(() => undefined);
     }
 
     res.status(200).json({
