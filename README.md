@@ -62,6 +62,23 @@ is missing or malformed, the process prints every issue and exits with code 1.
 | `npm run seed`      | Idempotent development seed data             |
 | `npm run bootstrap:admin` | Guarded one-time ADMIN bootstrap       |
 
+## Deploying to Vercel
+
+The project root for the Vercel project is `EcoTrash-Server/`.
+
+- `vercel.json` runs `npm run build` and rewrites every request to the
+  serverless adapter in `api/index.ts`, which re-exports the Express handler
+  from `dist/index.js`.
+- `src/index.ts` exports the handler as its default export. It only calls
+  `app.listen` when `VERCEL` is not set, so local development keeps the normal
+  long-running server and graceful shutdown.
+- The Express app is created lazily once per function instance, and
+  `src/db/mongoose.ts` caches the MongoDB connection attempt so warm
+  invocations and concurrent requests reuse one connection.
+- Configure the variables from `.env.example` in the Vercel project settings.
+  Set `BETTER_AUTH_URL` and `JWT_ISSUER` to the deployed HTTPS URL and
+  `FRONTEND_ORIGIN` to the deployed frontend origin.
+
 ## Endpoints
 
 All API routes are under `/api`. Reads of catalogue data are public; writes
@@ -401,8 +418,11 @@ The script never creates auth credentials or a Better Auth user.
 ## Structure
 
 ```
+api/
+  index.ts                 Vercel serverless adapter re-exporting dist/index.js
+vercel.json                Build command and catch-all rewrite to the adapter
 src/
-  index.ts                 Bootstrap, HTTP server, graceful shutdown
+  index.ts                 Bootstrap, exported serverless handler, HTTP server, graceful shutdown
   app.ts                   Express app factory (CORS, Better Auth, routes, errors)
   auth/
     better-auth.ts         Better Auth + MongoDB adapter + Google/email-password + JWT

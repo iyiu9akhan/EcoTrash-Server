@@ -86,17 +86,47 @@ function registerConnectionEvents(logger: Logger): void {
   });
 }
 
-export async function connectToDatabase(uri: string, logger: Logger): Promise<void> {
+/**
+ * Serverless invocations reuse the same module instance while the function
+ * stays warm. Caching the in-flight connection attempt means concurrent
+ * requests share one MongoDB connection instead of opening one each.
+ */
+let connectionAttempt: Promise<void> | undefined;
+
+export function connectToDatabase(uri: string, logger: Logger): Promise<void> {
   registerConnectionEvents(logger);
   mongoose.set('strictQuery', true);
 
-  await mongoose.connect(uri, {
-    maxPoolSize: 10,
-    serverSelectionTimeoutMS: 5_000,
-  });
+  if (mongoose.connection.readyState === 1) {
+    return Promise.resolve();
+  }
+
+  // Reuse an in-flight attempt, but start a fresh one after a disconnect so a
+  // previously resolved attempt is never mistaken for a live connection.
+  if (connectionAttempt === undefined || mongoose.connection.readyState === 0) {
+    let attempt: Promise<void>;
+    attempt = mongoose
+      .connect(uri, {
+        maxPoolSize: 10,
+        serverSelectionTimeoutMS: 5_000,
+      })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        // Let the next invocation retry after a failed cold start.
+        if (connectionAttempt === attempt) {
+          connectionAttempt = undefined;
+        }
+        throw error;
+      });
+    connectionAttempt = attempt;
+  }
+
+  return connectionAttempt;
 }
 
 export async function disconnectFromDatabase(logger: Logger): Promise<void> {
+  connectionAttempt = undefined;
+
   if (mongoose.connection.readyState === 0) {
     return;
   }
