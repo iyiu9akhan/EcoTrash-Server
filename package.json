@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "seed": "tsx src/scripts/seed.ts",
-    "bootstrap:admin": "tsx src/scripts/bootstrap-admin.ts"
+    "bootstrap:admin": "tsx src/scripts/bootstrap-admin.ts",
+    "dev:e2e": "node --env-file=.env dev/scripts/e2e-workflow-seed.mjs"
   },
   "dependencies": {
     "@types/node": "^26.6.12",
