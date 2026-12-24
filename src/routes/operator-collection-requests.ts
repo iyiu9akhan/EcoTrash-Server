@@ -353,6 +353,7 @@ export function createOperatorCollectionRequestRouter({
           totalAssigned: { $sum: 1 },
           approved: { $sum: { $cond: [{ $eq: ['$status', 'APPROVED'] }, 1, 0] } },
           scheduled: { $sum: { $cond: [{ $eq: ['$status', 'SCHEDULED'] }, 1, 0] } },
+          collected: { $sum: { $cond: [{ $eq: ['$status', 'COLLECTED'] }, 1, 0] } },
           awaitingPayment: {
             $sum: { $cond: [{ $eq: ['$status', 'AWAITING_PAYMENT'] }, 1, 0] },
           },
@@ -384,6 +385,7 @@ export function createOperatorCollectionRequestRouter({
         totalAssigned: summary['totalAssigned'] ?? 0,
         approved: summary['approved'] ?? 0,
         scheduled: summary['scheduled'] ?? 0,
+        collected: summary['collected'] ?? 0,
         awaitingPayment: summary['awaitingPayment'] ?? 0,
         completed: summary['completed'] ?? 0,
         activeRequests: summary['activeRequests'] ?? 0,
@@ -535,9 +537,9 @@ export function createOperatorCollectionRequestRouter({
   });
 
   /**
-   * Captures the real collected weights and derives the final fee from the
-   * immutable per-kg snapshots saved on the request. The operator can never
-   * send a price or a fee: the server computes and persists both.
+   * Captures the real collected weights and moves the request to COLLECTED.
+   * The final fee is only calculated when the operator confirms it afterwards
+   * (see confirm-final-amount); the operator can never send a price or a fee.
    */
   router.post('/:requestId/collect', ...operatorOnly, async (req, res) => {
     const user = req.user;
@@ -621,15 +623,6 @@ export function createOperatorCollectionRequestRouter({
       weights.set(item.categoryId, weight);
     }
 
-    // The final fee is always actual kg x the saved per-kg snapshot, rounded
-    // once at the end in BDT.
-    const finalAmount = roundMoney(
-      request.items.reduce(
-        (total, item) => total + (weights.get(String(item.categoryId)) ?? 0) * item.unitPriceAtRequest,
-        0,
-      ),
-    );
-
     const collectedAt = input.collectedAt ? new Date(input.collectedAt) : new Date();
     const now = new Date();
 
@@ -655,8 +648,7 @@ export function createOperatorCollectionRequestRouter({
     }
 
     const setFields: Record<string, unknown> = {
-      status: 'AWAITING_PAYMENT',
-      finalAmount,
+      status: 'COLLECTED',
       collectedAt,
       ...(proof
         ? { proofImage: proof.secureUrl, proofImagePublicId: proof.publicId }
@@ -680,20 +672,11 @@ export function createOperatorCollectionRequestRouter({
       $set: setFields,
       $push: {
         statusHistory: {
-          $each: [
-            {
-              status: 'COLLECTED',
-              changedAt: collectedAt,
-              note: request.weightOverride
-                ? `Collection captured by operator (weight override: ${request.weightOverride.reason.slice(0, 200)})`
-                : 'Collection captured by operator',
-            },
-            {
-              status: 'AWAITING_PAYMENT',
-              changedAt: now,
-              note: `Final fee calculated from actual weights: BDT ${finalAmount}`,
-            },
-          ],
+          status: 'COLLECTED',
+          changedAt: collectedAt,
+          note: request.weightOverride
+            ? `Collection captured by operator (weight override: ${request.weightOverride.reason.slice(0, 200)})`
+            : 'Collection captured by operator',
         },
       },
     };
@@ -718,13 +701,91 @@ export function createOperatorCollectionRequestRouter({
     const collected = updated as unknown as CollectionRequestLike;
     await queueNotification({
       userId: collected.customerId,
-      type: 'PAYMENT_DUE',
-      title: 'Collection complete - payment due',
-      message: `Request ${requestLabel(collected)} was collected. The final fee is BDT ${finalAmount}; please complete payment.`,
+      type: 'REQUEST_COLLECTED',
+      title: 'Collection recorded',
+      message: `Request ${requestLabel(collected)} was collected. The operator will confirm the final amount next.`,
       collectionRequestId: collected._id,
     });
 
     res.status(200).json({ request: await serializeOne(collected) });
+  });
+
+  /**
+   * Confirms the final amount for a COLLECTED request. The fee is recomputed
+   * on the server from the recorded actual weights x the saved unit-price
+   * snapshots; the operator can never supply a price or an amount.
+   */
+  router.post('/:requestId/confirm-final-amount', ...operatorOnly, async (req, res) => {
+    const user = req.user;
+    if (!user) {
+      throw new AppError('Authentication required', {
+        statusCode: 401,
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    z.object({}).strict().parse(req.body ?? {});
+
+    const request = await CollectionRequestModel.findOne({
+      _id: toObjectId(requestId),
+      operatorId: user._id,
+      status: 'COLLECTED',
+    });
+
+    if (!request) {
+      throw new AppError('Collection request not found', {
+        statusCode: 404,
+        code: 'COLLECTION_REQUEST_NOT_FOUND',
+      });
+    }
+
+    if (request.items.some((item) => item.actualWeightKg === undefined || item.actualWeightKg <= 0)) {
+      throw new AppError('Actual weights must be recorded before confirming the final amount', {
+        statusCode: 409,
+        code: 'ACTUAL_WEIGHTS_MISSING',
+      });
+    }
+
+    const finalAmount = roundMoney(
+      request.items.reduce(
+        (total, item) => total + (item.actualWeightKg ?? 0) * item.unitPriceAtRequest,
+        0,
+      ),
+    );
+
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      { _id: toObjectId(requestId), operatorId: user._id, status: 'COLLECTED' },
+      {
+        $set: { status: 'AWAITING_PAYMENT', finalAmount },
+        $push: {
+          statusHistory: {
+            status: 'AWAITING_PAYMENT',
+            changedAt: new Date(),
+            note: `Final amount confirmed by operator: BDT ${finalAmount}`,
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      throw new AppError('The request changed while confirming the final amount; reload and try again', {
+        statusCode: 409,
+        code: 'REQUEST_CONFLICT',
+      });
+    }
+
+    const confirmed = updated as unknown as CollectionRequestLike;
+    await queueNotification({
+      userId: confirmed.customerId,
+      type: 'PAYMENT_DUE',
+      title: 'Collection complete - payment due',
+      message: `Request ${requestLabel(confirmed)} was collected. The final fee is BDT ${finalAmount}; please complete payment.`,
+      collectionRequestId: confirmed._id,
+    });
+
+    res.status(200).json({ request: await serializeOne(confirmed) });
   });
 
   /**

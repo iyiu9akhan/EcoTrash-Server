@@ -1,9 +1,10 @@
 import { Router } from 'express';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
 import type { Auth } from '../auth/better-auth.js';
 import { AppError } from '../errors/app-error.js';
 import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
+import { CollectionRequestModel } from '../models/collection-request.js';
 import { RecyclingCenterModel } from '../models/recycling-center.js';
 import { ServiceAreaModel } from '../models/service-area.js';
 import { UserProfileModel } from '../models/user-profile.js';
@@ -41,7 +42,7 @@ const createOperatorSchema = z
     name: z.string().trim().min(1).max(120),
     email: emailSchema,
     password: z.string().min(8, 'password must be at least 8 characters').max(128),
-    phone: phoneSchema.optional(),
+    phone: phoneSchema,
     serviceAreaId: objectIdSchema.optional(),
     recyclingCenterId: objectIdSchema.optional(),
   })
@@ -164,7 +165,58 @@ export function createOperatorRouter({
       });
     }
 
-    res.status(200).json({ user: toPublicUser(operator) });
+    // Collection statistics + most recent assigned requests, derived from the
+    // immutable assignment on each request (operatorId).
+    const [assignedRequests, weightRows] = await Promise.all([
+      CollectionRequestModel.find({ operatorId: operator._id })
+        .select('requestNumber status paymentStatus createdAt scheduledAt collectedAt estimatedTotal finalAmount')
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(20)
+        .lean(),
+      CollectionRequestModel.aggregate([
+        { $match: { operatorId: operator._id } },
+        { $unwind: '$items' },
+        {
+          $group: {
+            _id: null,
+            collectedWeightKg: { $sum: { $ifNull: ['$items.actualWeightKg', 0] } },
+            recyclableWeightKg: { $sum: { $ifNull: ['$items.recyclableWeightKg', 0] } },
+            nonRecyclableWeightKg: { $sum: { $ifNull: ['$items.nonRecyclableWeightKg', 0] } },
+          },
+        },
+      ]),
+    ]);
+    const assignedCount = await CollectionRequestModel.countDocuments({
+      operatorId: operator._id,
+    });
+    const completedCount = await CollectionRequestModel.countDocuments({
+      operatorId: operator._id,
+      status: 'COMPLETED',
+    });
+    const weights = weightRows[0] ?? {};
+    const rounded = (v: unknown) => Math.round(Number(v ?? 0) * 1000) / 1000;
+
+    res.status(200).json({
+      user: toPublicUser(operator),
+      statistics: {
+        assignedRequests: assignedCount,
+        completedRequests: completedCount,
+        collectedWeightKg: rounded(weights['collectedWeightKg']),
+        recyclableWeightKg: rounded(weights['recyclableWeightKg']),
+        nonRecyclableWeightKg: rounded(weights['nonRecyclableWeightKg']),
+      },
+      assignedRequests: assignedRequests.map((request) => ({
+        id: String(request._id),
+        requestNumber: request.requestNumber ?? null,
+        status: request.status,
+        paymentStatus: request.paymentStatus,
+        createdAt: request.createdAt,
+        scheduledAt: request.scheduledAt ?? null,
+        collectedAt: request.collectedAt ?? null,
+        estimatedTotal: request.estimatedTotal ?? 0,
+        finalAmount: request.finalAmount ?? null,
+      })),
+    });
   });
 
   // Only an ADMIN can create an OPERATOR. The public Better Auth sign-up
@@ -288,16 +340,15 @@ export function createOperatorRouter({
     res.status(200).json({ user: toPublicUser(updated) });
   });
 
-  // Operators are deactivated, never deleted: their historical collection and
-  // payment references must stay intact. isActive is checked on every request.
+  // Unused operators (no assigned requests) are hard-deleted; operators with
+  // collection records are only deactivated so history stays intact.
   router.delete('/:operatorId', ...adminOnly, async (req, res) => {
     const operatorId = objectIdSchema.parse(req.params['operatorId']);
 
-    const operator = await UserProfileModel.findOneAndUpdate(
-      { _id: operatorId, role: 'OPERATOR' },
-      { $set: { isActive: false } },
-      { returnDocument: 'after' },
-    );
+    const operator = await UserProfileModel.findOne({
+      _id: operatorId,
+      role: 'OPERATOR',
+    }).lean();
 
     if (!operator) {
       throw new AppError('Operator not found', {
@@ -306,7 +357,48 @@ export function createOperatorRouter({
       });
     }
 
-    res.status(200).json({ user: toPublicUser(operator) });
+    const assignedCount = await CollectionRequestModel.countDocuments({
+      operatorId: operator._id,
+    });
+
+    if (assignedCount > 0) {
+      const deactivated = await UserProfileModel.findByIdAndUpdate(
+        operator._id,
+        { $set: { isActive: false } },
+        { returnDocument: 'after' },
+      );
+      res.status(200).json({
+        deleted: false,
+        deactivated: true,
+        user: deactivated ? toPublicUser(deactivated) : toPublicUser(operator as never),
+      });
+      return;
+    }
+
+    await UserProfileModel.deleteOne({ _id: operator._id });
+
+    // Best-effort cleanup of the linked Better Auth identity so the same
+    // email can be registered again. The profile deletion above is the
+    // authoritative removal; a missing auth row is not an error.
+    try {
+      const db = mongoose.connection.db;
+      if (db) {
+        const idVariants: unknown[] = [operator.authUserId];
+        if (/^[a-f\d]{24}$/i.test(operator.authUserId)) {
+          idVariants.push(new Types.ObjectId(operator.authUserId));
+        }
+        const idFilter = (field: string): Record<string, unknown> => ({
+          [field]: { $in: idVariants },
+        });
+        await db.collection('user').deleteMany(idFilter('_id') as never);
+        await db.collection('session').deleteMany(idFilter('userId') as never);
+        await db.collection('account').deleteMany(idFilter('userId') as never);
+      }
+    } catch {
+      // Identity cleanup is best effort; the operator profile is already gone.
+    }
+
+    res.status(200).json({ deleted: true, deactivated: false, operatorId: String(operator._id) });
   });
 
   return router;

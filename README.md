@@ -2,6 +2,18 @@
 
 Backend service for the EcoTrash project: Node.js + Express + TypeScript, with MongoDB via Mongoose.
 
+- Live backend: https://ecotrash-server.vercel.app
+- Live frontend: https://ecotrash-client.vercel.app
+- Repository: https://github.com/iyiu9akhan/EcoTrash-Server
+
+Demo accounts (created by `npm run dev:e2e` against a disposable database; demo only):
+
+| Role | Email | Password |
+| ---- | ----- | -------- |
+| Admin | `test.admin@ecotrash.local` | `EcoTrash#2026` |
+| Operator | `test.operator1@ecotrash.local` | `EcoTrash#2026` |
+| Customer | `test.customer1@ecotrash.local` | `EcoTrash#2026` |
+
 ## Requirements
 
 - Node.js >= 22
@@ -40,6 +52,13 @@ Create a local `.env` from `.env.example` and fill in the values:
 | `CLOUDINARY_UPLOAD_TTL_SECONDS` | no | `300` | How long an upload authorization stays valid    |
 | `GEMINI_API_KEY` | for the assistant | - | Server-only Gemini API key (never a `NEXT_PUBLIC_*` value) |
 | `GEMINI_MODEL` | for the assistant | - | Gemini model name; never hardcoded in the server |
+| `SSLCOMMERZ_STORE_ID` | for payments | - | SSLCommerz store id (server only) |
+| `SSLCOMMERZ_STORE_PASS` | for payments | - | SSLCommerz store password (server only) |
+| `SSLCOMMERZ_STORE_IS_LIVE` | no | `false` | `false` = sandbox gateway |
+| `SSLCOMMERZ_SUCCESS_URL` | for payments | - | Public backend callback URL for successful payments |
+| `SSLCOMMERZ_FAIL_URL` | for payments | - | Public backend callback URL for failed payments |
+| `SSLCOMMERZ_CANCEL_URL` | for payments | - | Public backend callback URL for cancelled payments |
+| `SSLCOMMERZ_IPN_URL` | for payments | - | Public backend IPN callback URL |
 
 The three Cloudinary credentials are optional as a group: the server starts
 without them (uploads return `503 UPLOAD_NOT_CONFIGURED`), but setting only one
@@ -116,7 +135,8 @@ require a Bearer JWT and the role listed below.
 | GET | `/api/operator/collection-requests/summary` | OPERATOR (own) / ADMIN | Assigned counts and BDT totals |
 | GET | `/api/operator/collection-requests/:id` | assigned OPERATOR / ADMIN | One assigned request with customer context |
 | POST | `/api/operator/collection-requests/:id/schedule` | assigned OPERATOR | Confirm the Dhaka date/time and set SCHEDULED |
-| POST | `/api/operator/collection-requests/:id/collect` | assigned OPERATOR | Capture actual kg, proof and notes; calculate the final fee |
+| POST | `/api/operator/collection-requests/:id/collect` | assigned OPERATOR | Capture actual kg, proof and notes; sets status COLLECTED |
+| POST | `/api/operator/collection-requests/:id/confirm-final-amount` | assigned OPERATOR | Server computes finalAmount = Σ(actual × saved unit price); sets AWAITING_PAYMENT |
 | GET | `/api/payments` | signed in | Own payment history (`status`, `q`, `sort`, `order`, `page`, `limit`) |
 | GET | `/api/payments/:id` | owner | One own payment record |
 | POST | `/api/payments/sslcommerz/session` | CUSTOMER owner | Create a gateway session; the amount always comes from the request |
@@ -129,13 +149,14 @@ require a Bearer JWT and the role listed below.
 | POST | `/api/admin/collection-requests/:id/approve` | ADMIN | Assign an ACTIVE operator and set APPROVED |
 | POST | `/api/admin/collection-requests/:id/reject` | ADMIN | Reject with a required reason |
 | POST | `/api/admin/collection-requests/:id/reassign` | ADMIN | Reassign to another ACTIVE operator before collection |
+| POST | `/api/admin/collection-requests/:id/cancel` | ADMIN | Cancel before collection (REQUESTED/APPROVED/SCHEDULED only) |
 | POST/DELETE | `/api/admin/collection-requests/:id/weight-override` | ADMIN | Approve or revoke a collection weight guardrail override |
 | DELETE | `/api/admin/collection-requests/:id` | ADMIN | Delete only when there is no collection or payment history |
 | GET | `/api/admin/operators` | ADMIN | Paginated operators (`isActive`, assignments, `q`, `sort`) |
-| GET | `/api/admin/operators/:id` | ADMIN | One operator |
-| POST | `/api/admin/operators` | ADMIN | Create an OPERATOR auth user + profile |
+| GET | `/api/admin/operators/:id` | ADMIN | One operator with collection statistics and recent assigned requests |
+| POST | `/api/admin/operators` | ADMIN | Create an OPERATOR auth user + profile (phone required) |
 | PATCH | `/api/admin/operators/:id` | ADMIN | Update phone/assignments/active state |
-| DELETE | `/api/admin/operators/:id` | ADMIN | Deactivate an operator |
+| DELETE | `/api/admin/operators/:id` | ADMIN | Delete an unused operator; deactivate one with collection records |
 | POST | `/api/uploads/signature` | role per use case | Authorize and sign one Cloudinary upload |
 | POST | `/api/uploads/complete` | owner of the intent | Validate the stored asset and attach it |
 | POST | `/api/v1/assistant/chat` (alias `/api/assistant/chat`) | signed in | General recycling assistant; per-user rate limited |
@@ -219,7 +240,8 @@ saved price, fee and payment fields are rejected. The server:
 Customers can only list, read and cancel their own requests. Cancellation is
 accepted only in `REQUESTED`, `APPROVED` or `SCHEDULED`; the status filter is
 part of the atomic update, so a collection that has already started can never
-be cancelled. Payment history is likewise scoped to the authenticated customer.
+be cancelled. An ADMIN can cancel any request in those same pre-collection
+states via `POST /api/admin/collection-requests/:id/cancel`. Payment history is likewise scoped to the authenticated customer.
 
 ## Operator collection workflow
 
@@ -238,11 +260,14 @@ only and repeat the same ownership filter inside the atomic update.
   duplicate categories are rejected), an optional validated
   `COLLECTION_PROOF_IMAGE`, notes and an optional ISO `collectedAt`. The body is
   strict: saved per-kg prices, line totals and `finalAmount` are rejected.
-- **Fee**: the server computes `Σ(actual kg × unitPriceAtRequest)` from the
-  immutable snapshots saved on the request, rounds once to BDT, persists
-  `finalAmount`, records `collectedAt`, appends `COLLECTED` and then
-  `AWAITING_PAYMENT` to the timeline, and notifies the customer that payment is
-  due. The operator can never type or override the fee.
+  Capture persists the actual weights and sets the request status to
+  `COLLECTED` (no fee yet).
+- **Fee**: `POST /:id/confirm-final-amount` (assigned OPERATOR, empty strict
+  body) recomputes `Σ(actual kg × unitPriceAtRequest)` from the immutable
+  snapshots saved on the request, rounds once to BDT, persists `finalAmount`,
+  appends `AWAITING_PAYMENT` to the timeline, and notifies the customer that
+  payment is due. The operator can never type or override the fee, and no
+  payment session can be created while the request is still `COLLECTED`.
 - **Weight guardrail**: a captured weight may exceed the customer's estimate by
   at most the larger of 10x or +25 kg per material. Beyond that the API returns
   `422 WEIGHT_OUT_OF_BOUNDS` and writes no fee. An ADMIN can approve or revoke
@@ -256,7 +281,7 @@ only and repeat the same ownership filter inside the atomic update.
 
 ## Role-scoped analytics
 
-`GET /api/analytics` powers every dashboard with one response built from seven
+`GET /api/analytics` powers every dashboard with one response built from eight
 MongoDB aggregation pipelines:
 
 | View | Source |
@@ -264,6 +289,7 @@ MongoDB aggregation pipelines:
 | Total collected waste by category | `items.actualWeightKg` grouped by category |
 | Recyclable vs non-recyclable | `items.recyclableWeightKg` / `items.nonRecyclableWeightKg`, plus the unclassified remainder |
 | Monthly collection stats | actual kg per `collectedAt` month (Asia/Dhaka) |
+| Monthly requests | request count per `createdAt` month (Asia/Dhaka) |
 | Monthly revenue | `Payment.status = PAID` with a `paidAt` timestamp only |
 | Area-wise collection | actual kg grouped by `serviceAreaId` |
 | Recycling-center performance | recyclable/non-recyclable kg and processed items per center |
@@ -347,8 +373,12 @@ Access tokens are Better Auth JWTs:
   database record - never from JWT claims or client state.
 
 Public sign-up (email/password or Google) always creates a `CUSTOMER`
-`UserProfile` through a Better Auth database hook. OPERATOR accounts can only
-be created by an ADMIN through the server endpoint, and the first ADMIN comes
+`UserProfile` through a Better Auth database hook. Email/password registration
+collects a required phone number (Better Auth `phone` additional field,
+validated and normalized in the create hook, then copied to the profile);
+Google users have no phone until they add one in their profile, so Google
+sign-in is never blocked. OPERATOR accounts can only
+be created by an ADMIN through the server endpoint (phone required), and the first ADMIN comes
 from the guarded bootstrap script below.
 
 Email/password sign-in does not require a verified address: no email provider
@@ -369,8 +399,8 @@ Mongoose models and their TypeScript types live in `src/models/`:
 | Model               | Purpose                                                              |
 | ------------------- | -------------------------------------------------------------------- |
 | `UserProfile`       | App-side linkage to a Better Auth user: role, phone, assignments     |
-| `WasteCategory`     | Category name, description, required image, price per kg, active flag|
-| `ServiceArea`       | Named service region with a unique code                              |
+| `WasteCategory`     | Category name, description, optional accepted-waste examples, required image, price per kg, active flag|
+| `ServiceArea`       | Named service region with a unique code and optional city/district |
 | `RecyclingCenter`   | Center address/contacts, service area, accepted categories           |
 | `CollectionRequest` | Request lifecycle, request number, saved price, payment status, customer/status history and immutable item snapshots |
 | `Payment`           | Payment amount, currency, status, provider references                |

@@ -4,6 +4,8 @@ import type { HydratedDocument, Model } from 'mongoose';
 export interface WasteCategory {
   name: string;
   description?: string;
+  /** Optional free-text list of accepted item examples shown on the public catalogue. */
+  acceptedExamples?: string;
   image: string;
   imagePublicId?: string;
   pricePerKg: number;
@@ -24,6 +26,7 @@ const wasteCategorySchema = new Schema<WasteCategory>(
       maxlength: 120,
     },
     description: { type: String, trim: true, maxlength: 2000 },
+    acceptedExamples: { type: String, trim: true, maxlength: 2000 },
     image: {
       type: String,
       required: [true, 'image is required'],

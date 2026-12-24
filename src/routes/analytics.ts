@@ -295,6 +295,34 @@ export function monthlyCollectionsPipeline(
   ];
 }
 
+export function monthlyRequestsPipeline(
+  requestMatch: Record<string, unknown>,
+): Record<string, unknown>[] {
+  return [
+    { $match: requestMatch },
+    {
+      $group: {
+        _id: {
+          $dateToString: {
+            format: '%Y-%m',
+            date: '$createdAt',
+            timezone: DHAKA_TIME_ZONE,
+          },
+        },
+        requestCount: { $sum: 1 },
+      },
+    },
+    {
+      $project: {
+        _id: 0,
+        month: '$_id',
+        requestCount: 1,
+      },
+    },
+    { $sort: { month: 1 } },
+  ];
+}
+
 export function monthlyRevenuePipeline(
   user: Pick<UserProfileDocument, 'role' | '_id'>,
   range: AnalyticsRange = {},
@@ -498,6 +526,7 @@ export function createAnalyticsRouter({ authDependencies }: AnalyticsRouterOptio
       categoryRows,
       splitRows,
       monthlyCollectionRows,
+      monthlyRequestRows,
       monthlyRevenueRows,
       areaRows,
       centerRows,
@@ -511,6 +540,9 @@ export function createAnalyticsRouter({ authDependencies }: AnalyticsRouterOptio
       ),
       CollectionRequestModel.aggregate<MonthlyAggregateRow>(
         asPipeline(monthlyCollectionsPipeline(requestMatch)),
+      ),
+      CollectionRequestModel.aggregate<MonthlyAggregateRow>(
+        asPipeline(monthlyRequestsPipeline(requestMatch)),
       ),
       PaymentModel.aggregate<MonthlyAggregateRow>(
         asPipeline(monthlyRevenuePipeline(user, range)),
@@ -579,6 +611,10 @@ export function createAnalyticsRouter({ authDependencies }: AnalyticsRouterOptio
         monthlyCollections: monthlyCollectionRows.map((row) => ({
           month: row.month ?? '',
           weightKg: roundWeight(row.weightKg ?? 0),
+          requestCount: row.requestCount ?? 0,
+        })),
+        monthlyRequests: monthlyRequestRows.map((row) => ({
+          month: row.month ?? '',
           requestCount: row.requestCount ?? 0,
         })),
         monthlyRevenue,

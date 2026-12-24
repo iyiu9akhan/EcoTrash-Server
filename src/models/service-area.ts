@@ -4,6 +4,8 @@ import type { HydratedDocument, Model } from 'mongoose';
 export interface ServiceArea {
   name: string;
   code: string;
+  /** City/district label; optional so pre-existing areas keep working. */
+  city?: string;
   description?: string;
   isActive: boolean;
   createdAt: Date;
@@ -29,6 +31,7 @@ const serviceAreaSchema = new Schema<ServiceArea>(
       maxlength: 32,
       match: [/^[A-Z0-9][A-Z0-9_-]*$/, 'code may only contain letters, digits, "_" and "-"'],
     },
+    city: { type: String, trim: true, maxlength: 120 },
     description: { type: String, trim: true, maxlength: 1000 },
     isActive: { type: Boolean, required: true, default: true },
   },

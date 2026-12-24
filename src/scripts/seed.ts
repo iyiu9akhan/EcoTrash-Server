@@ -11,6 +11,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'Plastic',
     description: 'Bottles, containers and plastic packaging',
+    acceptedExamples: 'PET bottles, food containers, plastic buckets, packaging film',
     image: '/images/categories/plastic.png',
     pricePerKg: 0.5,
     isActive: true,
@@ -18,6 +19,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'Paper & Cardboard',
     description: 'Newspapers, office paper and cardboard boxes',
+    acceptedExamples: 'Newspapers, cartons, office paper, cardboard boxes',
     image: '/images/categories/paper-cardboard.png',
     pricePerKg: 0.2,
     isActive: true,
@@ -25,6 +27,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'Glass',
     description: 'Glass bottles and jars',
+    acceptedExamples: 'Glass bottles, jam jars, glass containers',
     image: '/images/categories/glass.png',
     pricePerKg: 0.15,
     isActive: true,
@@ -32,6 +35,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'Metal',
     description: 'Aluminium cans, tins and scrap metal',
+    acceptedExamples: 'Aluminium cans, tin cans, scrap metal pieces',
     image: '/images/categories/metal.png',
     pricePerKg: 1.2,
     isActive: true,
@@ -39,6 +43,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'E-Waste',
     description: 'Small electronics and electronic components',
+    acceptedExamples: 'Old phones, cables, chargers, small circuit boards',
     image: '/images/categories/e-waste.png',
     pricePerKg: 2.5,
     isActive: true,
@@ -46,6 +51,7 @@ const SAMPLE_CATEGORIES = [
   {
     name: 'Organic Waste',
     description: 'Food scraps and compostable material',
+    acceptedExamples: 'Vegetable peels, leftover food, garden waste',
     image: '/images/categories/organic.png',
     pricePerKg: 0.05,
     isActive: true,
@@ -57,6 +63,7 @@ const SAMPLE_AREAS = [
     _id: new Types.ObjectId('6b24481ec0767093a0028757'),
     name: 'Central Dhaka (Tejgaon & Motijheel)',
     code: 'DOWNTOWN',
+    city: 'Dhaka',
     description: 'Commercial and residential hub in central Dhaka',
     isActive: true,
   },
@@ -64,6 +71,7 @@ const SAMPLE_AREAS = [
     _id: new Types.ObjectId('6b24481ec0767093a0028758'),
     name: 'North Dhaka (Uttara & Mirpur)',
     code: 'NORTH',
+    city: 'Dhaka',
     description: 'Northern residential and pickup zone',
     isActive: true,
   },
@@ -71,6 +79,7 @@ const SAMPLE_AREAS = [
     _id: new Types.ObjectId('6b24481ec0767093a0028759'),
     name: 'South Dhaka (Dhanmondi & Mohammadpur)',
     code: 'SOUTH',
+    city: 'Dhaka',
     description: 'Southern residential and mixed-use zone',
     isActive: true,
   },
@@ -140,7 +149,7 @@ async function seed(): Promise<void> {
       const result = await ServiceAreaModel.updateOne(
         { code: area.code },
         {
-          $set: { name: area.name, description: area.description },
+          $set: { name: area.name, city: area.city, description: area.description },
           $setOnInsert: { _id: area._id, code: area.code, isActive: area.isActive },
         },
         { upsert: true },

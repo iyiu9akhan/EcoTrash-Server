@@ -35,6 +35,7 @@ const createCategorySchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     description: z.string().trim().max(2000).optional(),
+    acceptedExamples: z.string().trim().max(2000).optional(),
     pricePerKg: z.number().min(0).max(1_000_000),
     isActive: z.boolean().default(true),
     ...imageFields,
@@ -49,6 +50,7 @@ const updateCategorySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     description: z.string().trim().max(2000).optional(),
+    acceptedExamples: z.string().trim().max(2000).optional(),
     pricePerKg: z.number().min(0).max(1_000_000).optional(),
     isActive: z.boolean().optional(),
     ...imageFields,
@@ -78,6 +80,7 @@ export function toPublicCategory(
     id: String(category._id),
     name: category.name,
     description: category.description ?? null,
+    acceptedExamples: category.acceptedExamples ?? null,
     image: category.image,
     pricePerKg: category.pricePerKg,
     isActive: category.isActive,
@@ -102,7 +105,7 @@ export function buildCategoryUpdate(
 ): Record<string, unknown> {
   const update: Record<string, unknown> = {};
 
-  for (const field of ['name', 'description', 'pricePerKg', 'isActive'] as const) {
+  for (const field of ['name', 'description', 'acceptedExamples', 'pricePerKg', 'isActive'] as const) {
     if (input[field] !== undefined) {
       update[field] = input[field];
     }
@@ -251,6 +254,9 @@ export function createCategoryRouter({
       isActive: input.isActive,
       image: image.image,
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.acceptedExamples !== undefined
+        ? { acceptedExamples: input.acceptedExamples }
+        : {}),
       ...(image.imagePublicId !== undefined ? { imagePublicId: image.imagePublicId } : {}),
     });
 

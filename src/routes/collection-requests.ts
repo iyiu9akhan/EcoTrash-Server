@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../errors/app-error.js';
 import { requireAuth, requireRole, type AuthDependencies } from '../middleware/auth.js';
@@ -41,6 +41,14 @@ export interface PublicServiceAreaRef {
 export interface PublicRecyclingCenterRef {
   name: string;
   code: string;
+}
+
+/** Assigned-operator contact shown to the owning customer. */
+export interface PublicOperatorRef {
+  id: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
 }
 
 const DHAKA_OFFSET = '+06:00';
@@ -266,6 +274,7 @@ export function toPublicCollectionRequest(
   extras: {
     serviceArea?: PublicServiceAreaRef | null;
     recyclingCenter?: PublicRecyclingCenterRef | null;
+    operator?: PublicOperatorRef | null;
   } = {},
 ) {  const items = request.items.map((item) => ({
     categoryId: String(item.categoryId),
@@ -328,6 +337,7 @@ export function toPublicCollectionRequest(
     finalAmount: request.finalAmount ?? null,
     currency: request.currency ?? 'BDT',
     scheduledAt: request.scheduledAt ?? null,
+    operator: extras.operator ?? null,
     collectedAt: request.collectedAt ?? null,
     proofImage: request.proofImage ?? null,
     collectionNotes: request.collectionNotes ?? null,
@@ -355,6 +365,7 @@ export function toPublicCollectionRequest(
 interface RequestStats {
   totalRequests?: number;
   openRequests?: number;
+  pendingRequests?: number;
   scheduledRequests?: number;
   completedRequests?: number;
   cancelledRequests?: number;
@@ -374,6 +385,7 @@ interface PaymentStats {
 async function loadRequestExtras(request: CollectionRequestLike): Promise<{
   serviceArea: PublicServiceAreaRef | null;
   recyclingCenter: PublicRecyclingCenterRef | null;
+  operator: PublicOperatorRef | null;
 }> {
   const [serviceArea, recyclingCenter] = await Promise.all([
     ServiceAreaModel.findById(request.serviceAreaId).select('name code').lean(),
@@ -382,11 +394,64 @@ async function loadRequestExtras(request: CollectionRequestLike): Promise<{
       : Promise.resolve(null),
   ]);
 
+  // Best-effort enrichment: a lookup failure must never break the customer's
+  // own request view.
+  type OperatorProfileLike = { authUserId: string; phone?: string | null };
+  let operatorProfile: OperatorProfileLike | null = null;
+  if (request.operatorId) {
+    try {
+      const query = UserProfileModel.findById(request.operatorId) as unknown as {
+        select?: (fields: string) => { lean: () => Promise<unknown> };
+      } | null;
+      const result = query && typeof query.select === 'function'
+        ? await query.select('authUserId phone').lean()
+        : await query;
+      operatorProfile = (result ?? null) as OperatorProfileLike | null;
+    } catch {
+      operatorProfile = null;
+    }
+  }
+
+  let operator: PublicOperatorRef | null = null;
+  if (operatorProfile) {
+    // Name/email live on the Better Auth user row; look it up best-effort so
+    // a missing auth record never breaks the customer's own request view.
+    let name: string | null = null;
+    let email: string | null = null;
+    try {
+      const db = mongoose.connection.db;
+      if (db) {
+        const projection = { projection: { name: 1, email: 1 } };
+        const authUser =
+          (await db
+            .collection('user')
+            .findOne({ _id: operatorProfile.authUserId } as never, projection)) ??
+          (/^[a-f\d]{24}$/i.test(operatorProfile.authUserId)
+            ? await db
+                .collection('user')
+                .findOne({ _id: new Types.ObjectId(operatorProfile.authUserId) }, projection)
+            : null);
+        name = typeof authUser?.['name'] === 'string' ? authUser['name'] : null;
+        email = typeof authUser?.['email'] === 'string' ? authUser['email'] : null;
+      }
+    } catch {
+      name = null;
+      email = null;
+    }
+    operator = {
+      id: String(request.operatorId),
+      name,
+      email,
+      phone: operatorProfile.phone ?? null,
+    };
+  }
+
   return {
     serviceArea: serviceArea ? { name: serviceArea.name, code: serviceArea.code } : null,
     recyclingCenter: recyclingCenter
       ? { name: recyclingCenter.name, code: recyclingCenter.code }
       : null,
+    operator,
   };
 }
 
@@ -415,7 +480,7 @@ export function createCollectionRequestRouter({
       });
     }
 
-    const [requestStats, paymentStats] = await Promise.all([
+    const [requestStats, paymentStats, wasteStats] = await Promise.all([
       CollectionRequestModel.aggregate([
         { $match: { customerId: user._id } },
         {
@@ -424,6 +489,9 @@ export function createCollectionRequestRouter({
             totalRequests: { $sum: 1 },
             openRequests: {
               $sum: { $cond: [{ $in: ['$status', OPEN_STATUSES] }, 1, 0] },
+            },
+            pendingRequests: {
+              $sum: { $cond: [{ $eq: ['$status', 'REQUESTED'] }, 1, 0] },
             },
             scheduledRequests: {
               $sum: { $cond: [{ $eq: ['$status', 'SCHEDULED'] }, 1, 0] },
@@ -443,20 +511,33 @@ export function createCollectionRequestRouter({
         { $match: { customerId: user._id, status: 'PAID' } },
         { $group: { _id: null, paidAmount: { $sum: '$amount' }, paymentCount: { $sum: 1 } } },
       ]),
+      CollectionRequestModel.aggregate([
+        { $match: { customerId: user._id } },
+        { $unwind: '$items' },
+        {
+          $group: {
+            _id: null,
+            totalWasteCollectedKg: { $sum: { $ifNull: ['$items.actualWeightKg', 0] } },
+          },
+        },
+      ]),
     ]);
 
     const stats = (requestStats[0] ?? {}) as RequestStats;
     const payments = (paymentStats[0] ?? {}) as PaymentStats;
+    const waste = (wasteStats[0] ?? {}) as { totalWasteCollectedKg?: number };
 
     res.status(200).json({
       summary: {
         totalRequests: stats.totalRequests ?? 0,
         openRequests: stats.openRequests ?? 0,
+        pendingRequests: stats.pendingRequests ?? 0,
         scheduledRequests: stats.scheduledRequests ?? 0,
         completedRequests: stats.completedRequests ?? 0,
         cancelledRequests: stats.cancelledRequests ?? 0,
         estimatedValue: roundMoney(stats.estimatedValue ?? 0),
         finalValue: roundMoney(stats.finalValue ?? 0),
+        totalWasteCollectedKg: Math.round((waste.totalWasteCollectedKg ?? 0) * 1000) / 1000,
         paidAmount: roundMoney(payments.paidAmount ?? 0),
         paymentCount: payments.paymentCount ?? 0,
       },

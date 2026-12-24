@@ -270,7 +270,7 @@ describe('operator schedule confirmation', () => {
 });
 
 describe('operator collection capture', () => {
-  it('computes the final fee from actual kg and saved per-kg snapshots', async () => {
+  it('records actual weights and moves to COLLECTED without a fee yet', async () => {
     const assigned = requestDocument({
       status: 'SCHEDULED',
       // A planned slot in the future must not block capturing an early arrival.
@@ -281,7 +281,7 @@ describe('operator collection capture', () => {
       .spyOn(CollectionRequestModel, 'findOneAndUpdate')
       .mockReturnValue(
         leanChain(
-          requestDocument({ status: 'AWAITING_PAYMENT' }),
+          requestDocument({ status: 'COLLECTED' }),
         ) as never,
       );
     mockSerializationLookups(assigned.serviceAreaId);
@@ -310,27 +310,54 @@ describe('operator collection capture', () => {
       operatorId: operator._id,
       status: { $in: ['APPROVED', 'SCHEDULED'] },
     });
-    // 3 kg * 10 BDT + 6 kg * 2.5 BDT = 45 BDT, computed server-side.
+    // Capture only records weights; the fee is confirmed in a separate step.
     expect(update['$set']).toMatchObject({
-      status: 'AWAITING_PAYMENT',
-      finalAmount: 45,
+      status: 'COLLECTED',
       collectionNotes: 'Weighed on site with the customer present.',
       [String.raw`items.$[item0].actualWeightKg`]: 3,
       [String.raw`items.$[item1].actualWeightKg`]: 6,
     });
+    expect(update['$set']).not.toHaveProperty('finalAmount');
     expect(JSON.stringify(update)).not.toContain('unitPriceAtRequest');
-    const history = update['$push']?.['statusHistory'] as {
-      $each: { status: string }[];
-    };
-    expect(history.$each.map((event) => event.status)).toEqual([
-      'COLLECTED',
-      'AWAITING_PAYMENT',
-    ]);
+    const history = update['$push']?.['statusHistory'] as { status: string };
+    expect(history.status).toBe('COLLECTED');
     expect(options.arrayFilters).toEqual([
       { 'item0.categoryId': plasticId },
       { 'item1.categoryId': paperId },
     ]);
     expect(NotificationModel.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirming the final amount computes it server-side and moves to AWAITING_PAYMENT', async () => {
+    const collected = requestDocument({ status: 'COLLECTED' });
+    collected.items[0]!.actualWeightKg = 3;
+    collected.items[1]!.actualWeightKg = 6;
+    vi.spyOn(CollectionRequestModel, 'findOne').mockResolvedValue(collected as never);
+    const updateSpy = vi
+      .spyOn(CollectionRequestModel, 'findOneAndUpdate')
+      .mockReturnValue(
+        leanChain(requestDocument({ status: 'AWAITING_PAYMENT' })) as never,
+      );
+    mockSerializationLookups(collected.serviceAreaId);
+
+    const app = createTestApp(operator);
+    const response = await request(app)
+      .post(`/api/operator/collection-requests/${String(collected._id)}/confirm-final-amount`)
+      .set('Authorization', 'Bearer token')
+      .send({});
+
+    expect(response.status).toBe(200);
+    const [filter, update] = updateSpy.mock.calls[0] as unknown as [
+      Record<string, unknown>,
+      Record<string, Record<string, unknown>>,
+    ];
+    expect(filter).toMatchObject({
+      _id: collected._id,
+      operatorId: operator._id,
+      status: 'COLLECTED',
+    });
+    // 3 kg * 10 BDT + 6 kg * 2.5 BDT = 45 BDT, computed from saved snapshots.
+    expect(update['$set']).toMatchObject({ status: 'AWAITING_PAYMENT', finalAmount: 45 });
   });
 
   it('rejects operator-supplied prices or a final fee', async () => {

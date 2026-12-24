@@ -47,6 +47,7 @@ const createServiceAreaSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     code: codeSchema,
+    city: z.string().trim().max(120).optional(),
     description: z.string().trim().max(1000).optional(),
     isActive: z.boolean().default(true),
   })
@@ -56,6 +57,7 @@ const updateServiceAreaSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     code: codeSchema.optional(),
+    city: z.string().trim().max(120).optional(),
     description: z.string().trim().max(1000).optional(),
     isActive: z.boolean().optional(),
   })
@@ -76,6 +78,7 @@ export function toPublicServiceArea(area: ServiceAreaLike) {
     id: String(area._id),
     name: area.name,
     code: area.code,
+    city: area.city ?? null,
     description: area.description ?? null,
     isActive: area.isActive,
     createdAt: area.createdAt,
@@ -108,7 +111,7 @@ export function createServiceAreaRouter({
     }
     if (filters.q !== undefined) {
       const pattern = new RegExp(escapeRegExp(filters.q), "i");
-      query["$or"] = [{ name: pattern }, { code: pattern }];
+      query["$or"] = [{ name: pattern }, { code: pattern }, { city: pattern }];
     }
 
     const [areas, total] = await Promise.all([
@@ -168,6 +171,7 @@ export function createServiceAreaRouter({
       name: input.name,
       code: input.code,
       isActive: input.isActive,
+      ...(input.city !== undefined ? { city: input.city } : {}),
       ...(input.description !== undefined
         ? { description: input.description }
         : {}),

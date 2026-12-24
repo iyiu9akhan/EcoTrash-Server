@@ -1,9 +1,10 @@
-import { betterAuth } from 'better-auth';
+import { APIError, betterAuth } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { jwt } from 'better-auth/plugins';
 import type { Db } from 'mongodb';
 import type { Env } from '../config/env.js';
 import { UserProfileModel } from '../models/user-profile.js';
+import { normalizeBangladeshPhone } from '../utils/validation.js';
 
 /**
  * Better Auth owns the authentication collections (`user`, `session`,
@@ -91,6 +92,19 @@ export function createAuth({ db, env }: CreateAuthOptions) {
       requireEmailVerification: false,
     },
 
+    // Phone is collected at email/password registration and validated in the
+    // create hook below. It stays optional at the Better Auth layer because
+    // Google sign-in cannot supply a phone number; Google users add theirs
+    // later from their profile instead of being blocked from signing in.
+    user: {
+      additionalFields: {
+        phone: {
+          type: 'string',
+          required: false,
+        },
+      },
+    },
+
     account: {
       // Explicit linking policy: only Google is trusted to prove ownership,
       // and an unverified local row can never be claimed through it. This is
@@ -108,9 +122,27 @@ export function createAuth({ db, env }: CreateAuthOptions) {
     databaseHooks: {
       user: {
         create: {
+          // Validate (and normalize) a phone supplied at registration. No
+          // phone is accepted for Google users, who simply have none yet.
+          before: async (user) => {
+            const phone = (user as { phone?: unknown }).phone;
+            if (typeof phone === 'string' && phone.trim().length > 0) {
+              const normalized = normalizeBangladeshPhone(phone);
+              if (!/^\+?[1-9]\d{1,14}$/.test(normalized)) {
+                throw new APIError('BAD_REQUEST', {
+                  message: 'Enter a valid phone number in the 01XXXXXXXXX format.',
+                });
+              }
+            }
+          },
           // Every public sign-up (email/password or Google) gets a CUSTOMER
           // profile. Role changes only happen through server-side code.
           after: async (user) => {
+            const rawPhone = (user as { phone?: unknown }).phone;
+            const phone =
+              typeof rawPhone === 'string' && rawPhone.trim().length > 0
+                ? normalizeBangladeshPhone(rawPhone)
+                : null;
             await UserProfileModel.updateOne(
               { authUserId: user.id },
               {
@@ -119,6 +151,7 @@ export function createAuth({ db, env }: CreateAuthOptions) {
                   role: 'CUSTOMER',
                   isActive: true,
                 },
+                ...(phone && /^\+?[1-9]\d{1,14}$/.test(phone) ? { $set: { phone } } : {}),
               },
               { upsert: true, runValidators: true },
             );

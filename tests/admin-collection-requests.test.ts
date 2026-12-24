@@ -148,10 +148,13 @@ describe('admin authorization', () => {
   });
 
   it('returns platform metrics for an ADMIN', async () => {
-    vi.spyOn(CollectionRequestModel, 'aggregate').mockResolvedValue([
-      { _id: 'REQUESTED', count: 2 },
-      { _id: 'APPROVED', count: 1 },
-    ] as never);
+    vi.spyOn(CollectionRequestModel, 'aggregate')
+      .mockResolvedValueOnce([
+        { _id: 'REQUESTED', count: 2 },
+        { _id: 'APPROVED', count: 1 },
+      ] as never)
+      .mockResolvedValueOnce([{ collectedKg: 12.5, recycledKg: 4.25 }] as never);
+    vi.spyOn(PaymentModel, 'aggregate').mockResolvedValue([{ revenue: 450 }] as never);
     vi.spyOn(CollectionRequestModel, 'countDocuments').mockResolvedValue(3 as never);
     vi.spyOn(UserProfileModel, 'countDocuments').mockResolvedValue(1 as never);
     vi.spyOn(ServiceAreaModel, 'countDocuments').mockResolvedValue(3 as never);
@@ -171,8 +174,11 @@ describe('admin authorization', () => {
           pendingReview: 2,
           byStatus: { REQUESTED: 2, APPROVED: 1, REJECTED: 0 },
         },
+        customers: { total: 1 },
         operators: { active: 1, total: 1 },
         serviceAreas: { active: 3, total: 3 },
+        waste: { collectedKg: 12.5, recycledKg: 4.25 },
+        revenue: { total: 450 },
       },
     });
   });

@@ -67,6 +67,14 @@ const weightOverrideSchema = z
   })
   .strict();
 
+const CANCELLABLE_STATUSES = ['REQUESTED', 'APPROVED', 'SCHEDULED'] as const;
+
+const adminCancelSchema = z
+  .object({
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
 interface OperatorSummary {
   id: string;
   phone: string | null;
@@ -640,6 +648,81 @@ export function createAdminCollectionRequestRouter({
     res.status(200).json({
       request: await serializeOne(updated as unknown as CollectionRequestLike),
     });
+  });
+
+  /**
+   * Admin cancel: only before collection has started (REQUESTED, APPROVED or
+   * SCHEDULED). The status filter is part of the atomic update, mirroring the
+   * customer cancel rule in collection-requests.ts.
+   */
+  router.post('/:requestId/cancel', ...adminOnly, async (req, res) => {
+    const requestId = objectIdSchema.parse(req.params['requestId']);
+    const input = adminCancelSchema.parse(req.body ?? {});
+    const id = toObjectId(requestId);
+    const now = new Date();
+
+    const updated = await CollectionRequestModel.findOneAndUpdate(
+      { _id: id, status: { $in: CANCELLABLE_STATUSES } },
+      {
+        $set: {
+          status: 'CANCELLED',
+          cancelledAt: now,
+          ...(input.reason ? { cancellationReason: input.reason } : {}),
+        },
+        $push: {
+          statusHistory: {
+            status: 'CANCELLED',
+            changedAt: now,
+            note: input.reason ?? 'Cancelled by administrator',
+          },
+        },
+      },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      const existing = await CollectionRequestModel.findById(id).select('status').lean();
+      if (!existing) {
+        throw new AppError('Collection request not found', {
+          statusCode: 404,
+          code: 'REQUEST_NOT_FOUND',
+        });
+      }
+      throw new AppError(
+        `This request can no longer be cancelled (status ${existing.status})`,
+        {
+          statusCode: 409,
+          code: 'CANCELLATION_NOT_ALLOWED',
+          details: { status: existing.status },
+        },
+      );
+    }
+
+    const cancelled = updated as unknown as CollectionRequestLike;
+    await queueNotifications([
+      {
+        userId: cancelled.customerId,
+        type: 'REQUEST_CANCELLED',
+        title: 'Pickup request cancelled',
+        message: `Request ${requestLabel(cancelled)} was cancelled by EcoTrash admin${
+          input.reason ? `: ${input.reason}` : '.'
+        }`,
+        collectionRequestId: cancelled._id,
+      },
+      ...(cancelled.operatorId
+        ? [
+            {
+              userId: cancelled.operatorId,
+              type: 'REQUEST_CANCELLED' as const,
+              title: 'Pickup request cancelled',
+              message: `Request ${requestLabel(cancelled)} was cancelled by EcoTrash admin.`,
+              collectionRequestId: cancelled._id,
+            },
+          ]
+        : []),
+    ]);
+
+    res.status(200).json({ request: await serializeOne(cancelled) });
   });
 
   /** Revokes a weight override before collection starts. */
