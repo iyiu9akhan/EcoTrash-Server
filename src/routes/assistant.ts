@@ -1,10 +1,12 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../errors/app-error.js';
+import { WasteCategoryModel } from '../models/waste-category.js';
 import { requireAuth, type AuthDependencies } from '../middleware/auth.js';
 import { createRateLimit, type RateLimitOptions } from '../middleware/rate-limit.js';
 import {
-  ASSISTANT_SYSTEM_INSTRUCTION,
+  buildAssistantSystemInstruction,
   createGeminiClient,
   GeminiProviderError,
   requireGeminiConfig,
@@ -132,6 +134,30 @@ function toAssistantError(error: unknown): AppError {
   });
 }
 
+/**
+ * Live active categories for the "which waste types do you accept" answer.
+ * Returns null when the list cannot be loaded (e.g. no DB connection), in
+ * which case the static instruction is used unchanged.
+ */
+async function loadActiveCategories() {
+  if (mongoose.connection.readyState !== 1) {
+    return null;
+  }
+  try {
+    const categories = await WasteCategoryModel.find({ isActive: true })
+      .select('name acceptedExamples description')
+      .sort({ name: 1 })
+      .lean();
+    return categories.map((category) => ({
+      name: category.name,
+      acceptedExamples: category.acceptedExamples ?? null,
+      description: category.description ?? null,
+    }));
+  } catch {
+    return null;
+  }
+}
+
 export interface AssistantRouterOptions {
   authDependencies: AuthDependencies;
   geminiIntegration?: GeminiIntegration;
@@ -162,10 +188,13 @@ export function createAssistantRouter({
     const config = requireGeminiConfig(geminiIntegration?.config ?? {});
     const client = geminiIntegration?.client ?? createGeminiClient(config);
     const messages = buildConversation(input.message, input.history ?? []);
+    const systemInstruction = buildAssistantSystemInstruction(
+      await loadActiveCategories(),
+    );
 
     try {
       const reply = await client.generateReply({
-        systemInstruction: ASSISTANT_SYSTEM_INSTRUCTION,
+        systemInstruction,
         messages,
       });
       res.status(200).json({ reply });

@@ -19,6 +19,7 @@ import {
   sortOrderSchema,
   toObjectId,
 } from '../utils/validation.js';
+import { getAuthUserIdentities, type AuthUserIdentity } from '../utils/auth-users.js';
 import {
   toPublicCollectionRequest,
   type CollectionRequestLike,
@@ -77,6 +78,8 @@ const adminCancelSchema = z
 
 interface OperatorSummary {
   id: string;
+  name: string | null;
+  email: string | null;
   phone: string | null;
   serviceAreaId: string | null;
   recyclingCenterId: string | null;
@@ -114,6 +117,7 @@ function toOperatorSummary(
     recyclingCenterId?: Types.ObjectId | null;
     isActive: boolean;
   } | null,
+  identity?: AuthUserIdentity,
 ): OperatorSummary | null {
   if (!operator) {
     return null;
@@ -121,6 +125,8 @@ function toOperatorSummary(
 
   return {
     id: String(operator._id),
+    name: identity?.name ?? null,
+    email: identity?.email ?? null,
     phone: operator.phone ?? null,
     serviceAreaId: operator.serviceAreaId ? String(operator.serviceAreaId) : null,
     recyclingCenterId: operator.recyclingCenterId ? String(operator.recyclingCenterId) : null,
@@ -212,6 +218,9 @@ async function serializeOne(request: CollectionRequestLike) {
       : Promise.resolve(null),
     request.operatorId ? UserProfileModel.findById(request.operatorId) : Promise.resolve(null),
   ]);
+  const identities = operator
+    ? await getAuthUserIdentities([operator.authUserId])
+    : new Map<string, AuthUserIdentity>();
 
   return {
     ...toPublicCollectionRequest(request, {
@@ -220,7 +229,10 @@ async function serializeOne(request: CollectionRequestLike) {
         ? { name: recyclingCenter.name, code: recyclingCenter.code }
         : null,
     }),
-    ...adminExtras(request, toOperatorSummary(operator)),
+    ...adminExtras(
+      request,
+      toOperatorSummary(operator, operator ? identities.get(operator.authUserId) : undefined),
+    ),
   };
 }
 
@@ -254,10 +266,13 @@ async function serializeMany(requests: readonly CollectionRequestLike[]) {
       : Promise.resolve([]),
     operatorIds.length > 0
       ? UserProfileModel.find({ _id: { $in: operatorIds.map(toObjectId) } }).select(
-          'phone serviceAreaId recyclingCenterId isActive',
+          'authUserId phone serviceAreaId recyclingCenterId isActive',
         )
       : Promise.resolve([]),
   ]);
+  const identities = await getAuthUserIdentities(
+    operators.map((operator) => operator.authUserId),
+  );
 
   const areaById = new Map(areas.map((area) => [String(area._id), area]));
   const centerById = new Map(centers.map((center) => [String(center._id), center]));
@@ -277,7 +292,13 @@ async function serializeMany(requests: readonly CollectionRequestLike[]) {
         serviceArea: area ? { name: area.name, code: area.code } : null,
         recyclingCenter: center ? { name: center.name, code: center.code } : null,
       }),
-      ...adminExtras(request, toOperatorSummary(operator ?? null)),
+      ...adminExtras(
+        request,
+        toOperatorSummary(
+          operator ?? null,
+          operator ? identities.get(operator.authUserId) : undefined,
+        ),
+      ),
     };
   });
 }

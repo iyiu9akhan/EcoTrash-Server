@@ -47,7 +47,9 @@ const createServiceAreaSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     code: codeSchema,
-    city: z.string().trim().max(120).optional(),
+    // City/district is required for new areas. The Mongoose field stays
+    // optional so pre-existing areas without one keep loading.
+    city: z.string().trim().min(1).max(120),
     description: z.string().trim().max(1000).optional(),
     isActive: z.boolean().default(true),
   })
@@ -57,7 +59,9 @@ const updateServiceAreaSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     code: codeSchema.optional(),
-    city: z.string().trim().max(120).optional(),
+    // Optional on update, but a supplied value must be non-empty: city can
+    // never be cleared back to blank.
+    city: z.string().trim().min(1).max(120).optional(),
     description: z.string().trim().max(1000).optional(),
     isActive: z.boolean().optional(),
   })
@@ -171,7 +175,7 @@ export function createServiceAreaRouter({
       name: input.name,
       code: input.code,
       isActive: input.isActive,
-      ...(input.city !== undefined ? { city: input.city } : {}),
+      city: input.city,
       ...(input.description !== undefined
         ? { description: input.description }
         : {}),

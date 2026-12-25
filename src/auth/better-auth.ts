@@ -122,10 +122,20 @@ export function createAuth({ db, env }: CreateAuthOptions) {
     databaseHooks: {
       user: {
         create: {
-          // Validate (and normalize) a phone supplied at registration. No
-          // phone is accepted for Google users, who simply have none yet.
-          before: async (user) => {
+          // Email/password registration must carry a valid phone number.
+          // Google sign-in cannot supply one, so it stays exempt: the hook
+          // context path identifies the endpoint that is creating the user
+          // ('/sign-up/email' for email/password, the OAuth callback for
+          // Google). When no path is available, an unverified email marks
+          // the email/password flow while Google emails arrive verified.
+          before: async (user, context) => {
             const phone = (user as { phone?: unknown }).phone;
+            const rawPath = (context as { path?: unknown } | undefined)?.path;
+            const path = typeof rawPath === 'string' && rawPath.length > 0 ? rawPath : undefined;
+            const emailVerified = (user as { emailVerified?: unknown }).emailVerified;
+            const isEmailPasswordSignUp =
+              path === '/sign-up/email' || (path === undefined && emailVerified === false);
+
             if (typeof phone === 'string' && phone.trim().length > 0) {
               const normalized = normalizeBangladeshPhone(phone);
               if (!/^\+?[1-9]\d{1,14}$/.test(normalized)) {
@@ -133,6 +143,13 @@ export function createAuth({ db, env }: CreateAuthOptions) {
                   message: 'Enter a valid phone number in the 01XXXXXXXXX format.',
                 });
               }
+              return;
+            }
+
+            if (isEmailPasswordSignUp) {
+              throw new APIError('BAD_REQUEST', {
+                message: 'Enter a valid phone number in the 01XXXXXXXXX format.',
+              });
             }
           },
           // Every public sign-up (email/password or Google) gets a CUSTOMER

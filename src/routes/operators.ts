@@ -8,6 +8,11 @@ import { CollectionRequestModel } from '../models/collection-request.js';
 import { RecyclingCenterModel } from '../models/recycling-center.js';
 import { ServiceAreaModel } from '../models/service-area.js';
 import { UserProfileModel } from '../models/user-profile.js';
+import {
+  findAuthUserIdsByNameOrEmail,
+  getAuthUserIdentities,
+  updateAuthUserName,
+} from '../utils/auth-users.js';
 import { toPublicUser } from '../utils/users.js';
 import {
   booleanQuerySchema,
@@ -50,6 +55,9 @@ const createOperatorSchema = z
 
 const updateOperatorSchema = z
   .object({
+    // The full name lives on the Better Auth user record; updating it here
+    // writes through to that record (see the PATCH handler).
+    name: z.string().trim().min(1).max(120).optional(),
     phone: phoneSchema.nullable().optional(),
     serviceAreaId: objectIdSchema.nullable().optional(),
     recyclingCenterId: objectIdSchema.nullable().optional(),
@@ -106,6 +114,32 @@ async function assertAssignments(
   }
 }
 
+type OperatorProfileLike = ReturnType<typeof toPublicUser> & { authUserId: string };
+
+/** Adds the Better Auth name/email (null when the auth row cannot be found). */
+async function withIdentity<T extends OperatorProfileLike>(
+  operator: T,
+): Promise<T & { name: string | null; email: string | null }> {
+  const identities = await getAuthUserIdentities([operator.authUserId]);
+  const identity = identities.get(operator.authUserId);
+  return {
+    ...operator,
+    name: identity?.name ?? null,
+    email: identity?.email ?? null,
+  };
+}
+
+async function withIdentities<T extends OperatorProfileLike>(
+  operators: readonly T[],
+): Promise<Array<T & { name: string | null; email: string | null }>> {
+  const identities = await getAuthUserIdentities(operators.map((op) => op.authUserId));
+  return operators.map((operator) => ({
+    ...operator,
+    name: identities.get(operator.authUserId)?.name ?? null,
+    email: identities.get(operator.authUserId)?.email ?? null,
+  }));
+}
+
 export function createOperatorRouter({
   auth,
   authDependencies,
@@ -129,10 +163,18 @@ export function createOperatorRouter({
       query['recyclingCenterId'] = toObjectId(filters.recyclingCenterId);
     }
     if (filters.q !== undefined) {
-      // Operator names and emails live in Better Auth's user collection; this
-      // profile collection owns the app-side fields, so search those.
+      // Operator names and emails live in Better Auth's user collection, so
+      // resolve matching auth users first, then match profiles by phone,
+      // auth id, or one of those auth ids.
       const pattern = new RegExp(escapeRegExp(filters.q), 'i');
-      query['$or'] = [{ phone: pattern }, { authUserId: pattern }];
+      const matchedAuthUserIds = await findAuthUserIdsByNameOrEmail(pattern);
+      query['$or'] = [
+        { phone: pattern },
+        { authUserId: pattern },
+        ...(matchedAuthUserIds.length > 0
+          ? [{ authUserId: { $in: matchedAuthUserIds } }]
+          : []),
+      ];
     }
 
     const [operators, total] = await Promise.all([
@@ -146,7 +188,7 @@ export function createOperatorRouter({
     ]);
 
     res.status(200).json({
-      operators: operators.map(toPublicUser),
+      operators: await withIdentities(operators.map(toPublicUser)),
       pagination: paginationMeta(pagination, total),
     });
   });
@@ -197,7 +239,7 @@ export function createOperatorRouter({
     const rounded = (v: unknown) => Math.round(Number(v ?? 0) * 1000) / 1000;
 
     res.status(200).json({
-      user: toPublicUser(operator),
+      user: await withIdentity(toPublicUser(operator)),
       statistics: {
         assignedRequests: assignedCount,
         completedRequests: completedCount,
@@ -225,11 +267,14 @@ export function createOperatorRouter({
     const input = createOperatorSchema.parse(req.body);
     await assertAssignments(input.serviceAreaId, input.recyclingCenterId);
 
+    // Passing phone satisfies the sign-up hook's email/password phone rule;
+    // it is normalized there and copied to the profile below as before.
     const created = await auth.api.signUpEmail({
       body: {
         name: input.name,
         email: input.email,
         password: input.password,
+        phone: input.phone,
       },
     });
 
@@ -257,7 +302,14 @@ export function createOperatorRouter({
       });
     }
 
-    res.status(201).json({ user: toPublicUser(profile) });
+    const enriched = await withIdentity(toPublicUser(profile));
+    res.status(201).json({
+      user: {
+        ...enriched,
+        name: enriched.name ?? input.name,
+        email: enriched.email ?? input.email,
+      },
+    });
   });
 
   router.patch('/:operatorId', ...adminOnly, async (req, res) => {
@@ -292,6 +344,17 @@ export function createOperatorRouter({
           : null;
 
     await assertAssignments(nextServiceAreaId, nextRecyclingCenterId);
+
+    // The name is stored on the Better Auth user record, not the profile.
+    if (input.name !== undefined) {
+      const updatedName = await updateAuthUserName(operator.authUserId, input.name);
+      if (!updatedName) {
+        throw new AppError('Failed to update the operator name', {
+          statusCode: 500,
+          code: 'OPERATOR_NAME_UPDATE_FAILED',
+        });
+      }
+    }
 
     const update: Record<string, unknown> = {};
     const unset: Record<string, 1> = {};
@@ -337,7 +400,7 @@ export function createOperatorRouter({
       });
     }
 
-    res.status(200).json({ user: toPublicUser(updated) });
+    res.status(200).json({ user: await withIdentity(toPublicUser(updated)) });
   });
 
   // Unused operators (no assigned requests) are hard-deleted; operators with
@@ -370,7 +433,9 @@ export function createOperatorRouter({
       res.status(200).json({
         deleted: false,
         deactivated: true,
-        user: deactivated ? toPublicUser(deactivated) : toPublicUser(operator as never),
+        user: await withIdentity(
+          deactivated ? toPublicUser(deactivated) : toPublicUser(operator as never),
+        ),
       });
       return;
     }

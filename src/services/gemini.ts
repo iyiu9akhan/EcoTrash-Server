@@ -32,6 +32,51 @@ Strict scope and accuracy rules:
 5. Stay on recycling, waste and EcoTrash service topics. Politely redirect unrelated questions.
 6. If you are unsure, say so and suggest checking the relevant dashboard page or local recycling guidance instead of guessing.`;
 
+export interface AssistantCategoryContext {
+  name: string;
+  acceptedExamples?: string | null;
+  description?: string | null;
+}
+
+function categoryLine(category: AssistantCategoryContext): string {
+  const clean = (value: string | null | undefined, max: number) =>
+    (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const name = clean(category.name, 120);
+  const detail = clean(category.acceptedExamples, 300) || clean(category.description, 300);
+  return detail ? `- ${name}: ${detail}` : `- ${name}`;
+}
+
+/**
+ * Builds the request-time instruction. `null` means the active-category list
+ * could not be loaded, so the static instruction is used unchanged. When the
+ * list is known (even when empty) it is appended as the authoritative answer
+ * to "which waste types do you accept" so the reply cannot drift from the
+ * live catalogue.
+ */
+export function buildAssistantSystemInstruction(
+  categories: readonly AssistantCategoryContext[] | null,
+): string {
+  if (categories === null) {
+    return ASSISTANT_SYSTEM_INSTRUCTION;
+  }
+
+  if (categories.length === 0) {
+    return [
+      ASSISTANT_SYSTEM_INSTRUCTION,
+      '',
+      'Currently accepted waste types on EcoTrash: none. No active waste categories are published right now, so tell the user to check /waste-categories for the current list and do not claim EcoTrash accepts any specific waste type.',
+    ].join('\n');
+  }
+
+  return [
+    ASSISTANT_SYSTEM_INSTRUCTION,
+    '',
+    'Currently accepted waste types on EcoTrash (active categories; this list is authoritative for "which waste types do you accept"):',
+    ...categories.map(categoryLine),
+    'Only say EcoTrash accepts waste types in the list above. For a type that is not listed, say it is not currently accepted and point the user to /waste-categories.',
+  ].join('\n');
+}
+
 export const DEFAULT_GEMINI_TIMEOUT_MS = 20_000;
 export const DEFAULT_GEMINI_MAX_RETRIES = 1;
 export const DEFAULT_GEMINI_RETRY_DELAY_MS = 250;
