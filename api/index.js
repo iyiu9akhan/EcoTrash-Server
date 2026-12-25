@@ -11,14 +11,12 @@ import { sslcommerzConfigFromEnv } from '../dist/services/sslcommerz.js';
 import { createLogger } from '../dist/utils/logger.js';
 
 /**
- * Vercel invokes this function many times per warm instance. The initialized
- * Express app is cached in a single module-level promise so the MongoDB
- * connection and integrations are created once, and a failed cold start is
- * retried on the next invocation.
- *
- * @type {Promise<import('express').Express> | undefined}
+ * Vercel serverless entrypoint. The Express app is built once per instance
+ * (top-level await) and exported as the default handler; rewrites in
+ * vercel.json send every path — including `GET /` — to this file. The
+ * `framework` setting is disabled there so Vercel does not instead treat
+ * `src/app.ts` (a factory module with no default export) as the entrypoint.
  */
-let appPromise;
 
 async function createServerApp() {
   const env = loadEnv();
@@ -67,16 +65,6 @@ async function createServerApp() {
   });
 }
 
-function getApp() {
-  appPromise ??= createServerApp().catch((error) => {
-    appPromise = undefined;
-    throw error;
-  });
-  return appPromise;
-}
+const app = await createServerApp();
 
-/** Vercel entrypoint: the platform owns the listener, so never call listen. */
-export default async function handler(req, res) {
-  const app = await getApp();
-  app(req, res);
-}
+export default app;
