@@ -10,7 +10,6 @@ Demo accounts (created by `npm run dev:e2e` against a disposable database; demo 
 
 | Role | Email | Password |
 | ---- | ----- | -------- |
-| Admin | `test.admin@ecotrash.local` | `EcoTrash#2026` |
 | Operator | `test.operator1@ecotrash.local` | `EcoTrash#2026` |
 | Customer | `test.customer1@ecotrash.local` | `EcoTrash#2026` |
 
