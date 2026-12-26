@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="EcoTrash">
+  <rect width="64" height="64" rx="18" fill="#1f4d36"/>
+  <path d="M46 14c-16 2-26 11-26 23 0 6 4 11 10 11 12 0 18-13 16-34Z" fill="#9cc47f"/>
+  <path d="M20 50c4-10 10-17 20-23" fill="none" stroke="#173c2a" stroke-width="4" stroke-linecap="round"/>
+</svg>
