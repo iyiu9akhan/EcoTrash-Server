@@ -78,7 +78,7 @@ export function buildAssistantSystemInstruction(
 }
 
 export const DEFAULT_GEMINI_TIMEOUT_MS = 20_000;
-export const DEFAULT_GEMINI_MAX_RETRIES = 1;
+export const DEFAULT_GEMINI_MAX_RETRIES = 0;
 export const DEFAULT_GEMINI_RETRY_DELAY_MS = 250;
 
 export interface GeminiConfig {
@@ -289,7 +289,8 @@ export function classifyGeminiFailure(
  * Minimal Gemini REST client. The API key travels in the x-goog-api-key
  * header (never the URL or body), and the model is whatever the server
  * configuration resolved - it is never hardcoded here. Transient failures
- * (429, 503/network, timeout) get at most one short retry by default.
+ * (429, 503/network, timeout) get 0 retries by default, so a single attempt
+ * stays within the serverless `maxDuration` budget.
  */
 export function createGeminiClient({
   apiKey,

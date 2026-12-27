@@ -147,6 +147,7 @@ async function loadActiveCategories() {
     const categories = await WasteCategoryModel.find({ isActive: true })
       .select('name acceptedExamples description')
       .sort({ name: 1 })
+      .maxTimeMS(2000)
       .lean();
     return categories.map((category) => ({
       name: category.name,
